@@ -50,6 +50,8 @@
       collection: 'all',
       tourney: 'all',
       efc: 'all',
+      puissance: 'all',
+      degats: 'all',
     },
   };
 
@@ -664,6 +666,25 @@
         </label>`).join('');
     }
     updateClanLabel();
+    refreshStatOptions();
+  }
+
+  function fillStatSelect(select, field, allLabel) {
+    if (!select) return;
+    const values = Array.from(new Set(state.cards.map((card) => Number(card[field]) || 0))).sort((a, b) => a - b);
+    select.innerHTML = `<option value="all">${allLabel}</option>${
+      values.map((value) => `<option value="${value}">${formatInt(value)}</option>`).join('')
+    }`;
+    if (state.filters[field] !== 'all' && !values.includes(Number(state.filters[field]))) {
+      state.filters[field] = 'all';
+    }
+    select.value = state.filters[field];
+  }
+
+  function refreshStatOptions() {
+    if (!els) return;
+    fillStatSelect(els.powerFilter, 'puissance', 'Toutes');
+    fillStatSelect(els.damageFilter, 'degats', 'Tous');
   }
 
   function resetFilters() {
@@ -673,11 +694,15 @@
     state.filters.collection = 'all';
     state.filters.tourney = 'all';
     state.filters.efc = 'all';
+    state.filters.puissance = 'all';
+    state.filters.degats = 'all';
 
     els.searchInput.value = '';
     els.collectionFilter.value = 'all';
     els.tourneyFilter.value = 'all';
     els.efcFilter.value = 'all';
+    els.powerFilter.value = 'all';
+    els.damageFilter.value = 'all';
     els.levelChips.querySelectorAll('button[data-level]').forEach((btn) => btn.setAttribute('aria-pressed', 'false'));
     els.clanOptions.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
     updateClanLabel();
@@ -688,8 +713,13 @@
     const filters = state.filters;
     const search = loose(filters.search);
 
+    const searchTokens = search ? search.split(' ').filter(Boolean) : [];
+
     return state.cards.filter((card) => {
-      if (search && !loose(card.nom).includes(search)) return false;
+      if (searchTokens.length) {
+        const haystack = loose(`${card.nom} ${card.clan} ${card.pouvoir} ${card.bonus}`);
+        if (!searchTokens.every((token) => haystack.includes(token))) return false;
+      }
       if (filters.clans.size && !filters.clans.has(card.clan)) return false;
       if (filters.levels.size && !filters.levels.has(card.niveau)) return false;
       if (filters.collection === 'owned' && card.quantite < 1) return false;
@@ -697,6 +727,8 @@
       if (filters.collection === 'dupe' && card.quantite < 2) return false;
       if (filters.tourney !== 'all' && card.statutTournoi !== filters.tourney) return false;
       if (filters.efc !== 'all' && card.statutEfc !== filters.efc) return false;
+      if (filters.puissance !== 'all' && Number(card.puissance) !== Number(filters.puissance)) return false;
+      if (filters.degats !== 'all' && Number(card.degats) !== Number(filters.degats)) return false;
       return true;
     });
   }
@@ -1057,6 +1089,17 @@
   /* ---------- Liaison des évènements ---------- */
 
   function bindEvents() {
+    // Panneaux pliables (repliés par défaut dans le HTML)
+    document.querySelectorAll('[data-panel-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const body = document.getElementById(btn.getAttribute('aria-controls'));
+        if (!body) return;
+        const willOpen = body.hidden;
+        body.hidden = !willOpen;
+        btn.setAttribute('aria-expanded', String(willOpen));
+      });
+    });
+
     // Mode d'injection
     document.querySelectorAll('input[name="import-mode"]').forEach((input) => {
       input.addEventListener('change', () => {
@@ -1143,6 +1186,14 @@
     });
     els.efcFilter.addEventListener('change', () => {
       state.filters.efc = els.efcFilter.value;
+      render();
+    });
+    els.powerFilter.addEventListener('change', () => {
+      state.filters.puissance = els.powerFilter.value;
+      render();
+    });
+    els.damageFilter.addEventListener('change', () => {
+      state.filters.degats = els.damageFilter.value;
       render();
     });
     els.resetFiltersBtn.addEventListener('click', resetFilters);
@@ -1254,6 +1305,8 @@
       collectionFilter: $('collection-filter'),
       tourneyFilter: $('tourney-filter'),
       efcFilter: $('efc-filter'),
+      powerFilter: $('power-filter'),
+      damageFilter: $('damage-filter'),
       resetFiltersBtn: $('reset-filters-btn'),
       resultCount: $('result-count'),
       viewTableBtn: $('view-table-btn'),

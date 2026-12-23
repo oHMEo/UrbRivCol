@@ -317,10 +317,56 @@ code {
   letter-spacing: -0.1px;
 }
 
-.panel-head p {
-  margin-top: 4px;
+.panel-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.panel-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.panel-toggle-text {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.panel-toggle-title {
+  font-weight: 700;
+}
+
+.panel-toggle-desc {
   font-size: 13px;
+  font-weight: 400;
   color: var(--muted);
+}
+
+.panel-chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  transition: transform 0.18s ease, color 0.15s ease;
+}
+
+.panel-toggle:hover .panel-chevron,
+.panel-toggle:hover .panel-toggle-title {
+  color: #fff;
+}
+
+.panel-toggle[aria-expanded="true"] .panel-chevron {
+  transform: rotate(180deg);
 }
 
 .panel-head-row,
@@ -741,7 +787,7 @@ fieldset {
 
 .filters-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.25fr) minmax(0, 1.2fr) minmax(0, 1fr);
   gap: 12px 14px;
   align-items: end;
   margin-top: 14px;

@@ -46,10 +46,18 @@
     <div class="top-grid">
       <section class="panel import-panel" aria-labelledby="import-title">
         <div class="panel-head">
-          <h2 id="import-title">Importer des fichiers HTML</h2>
-          <p>Fichiers exportés de la plateforme Urban Rivals (structure <code>.ur-card-container</code>).</p>
+          <h2 id="import-title" class="panel-heading">
+            <button type="button" class="panel-toggle" data-panel-toggle aria-expanded="false" aria-controls="import-body">
+              <span class="panel-toggle-text">
+                <span class="panel-toggle-title">Importer des fichiers HTML</span>
+                <span class="panel-toggle-desc">Fichiers exportés de la plateforme Urban Rivals (structure <code>.ur-card-container</code>).</span>
+              </span>
+              <span class="panel-chevron" aria-hidden="true">▾</span>
+            </button>
+          </h2>
         </div>
 
+        <div class="panel-body" id="import-body" hidden>
         <fieldset class="mode-group">
           <legend>Mode d'injection</legend>
           <label class="mode-option">
@@ -91,32 +99,51 @@
         <button type="button" class="btn btn-primary btn-block" id="import-btn">Analyser et importer</button>
 
         <div class="report" id="import-report" hidden aria-live="polite"></div>
+        </div>
       </section>
 
       <section class="panel save-panel" aria-labelledby="save-title">
         <div class="panel-head">
-          <h2 id="save-title">Sauvegarde</h2>
-          <p>La collection est conservée dans <code>collection.json</code>.</p>
+          <h2 id="save-title" class="panel-heading">
+            <button type="button" class="panel-toggle" data-panel-toggle aria-expanded="false" aria-controls="save-body">
+              <span class="panel-toggle-text">
+                <span class="panel-toggle-title">Sauvegarde</span>
+                <span class="panel-toggle-desc">La collection est conservée dans <code>collection.json</code>.</span>
+              </span>
+              <span class="panel-chevron" aria-hidden="true">▾</span>
+            </button>
+          </h2>
         </div>
-        <div class="save-actions">
-          <button type="button" class="btn btn-primary" id="save-btn">Enregistrer dans collection.json</button>
-          <label class="btn" id="open-backup-btn" for="backup-input" tabindex="0">Ouvrir une sauvegarde .json</label>
-          <button type="button" class="btn" id="reload-btn">Recharger collection.json</button>
+        <div class="panel-body" id="save-body" hidden>
+          <div class="save-actions">
+            <button type="button" class="btn btn-primary" id="save-btn">Enregistrer dans collection.json</button>
+            <label class="btn" id="open-backup-btn" for="backup-input" tabindex="0">Ouvrir une sauvegarde .json</label>
+            <button type="button" class="btn" id="reload-btn">Recharger collection.json</button>
+          </div>
+          <input type="file" id="backup-input" class="visually-hidden" accept=".json,application/json" tabindex="-1">
+          <p class="hint" id="save-hint"></p>
         </div>
-        <input type="file" id="backup-input" class="visually-hidden" accept=".json,application/json" tabindex="-1">
-        <p class="hint" id="save-hint"></p>
       </section>
     </div>
 
     <section class="panel filters-panel" aria-labelledby="filters-title">
       <div class="panel-head panel-head-row">
-        <h2 id="filters-title">Filtres</h2>
+        <h2 id="filters-title" class="panel-heading">
+          <button type="button" class="panel-toggle" data-panel-toggle aria-expanded="false" aria-controls="filters-body">
+            <span class="panel-toggle-text">
+              <span class="panel-toggle-title">Filtres</span>
+              <span class="panel-toggle-desc">Recherche par mot clé et critères combinables.</span>
+            </span>
+            <span class="panel-chevron" aria-hidden="true">▾</span>
+          </button>
+        </h2>
         <button type="button" class="btn btn-ghost btn-sm" id="reset-filters-btn">Réinitialiser les filtres</button>
       </div>
+      <div class="panel-body" id="filters-body" hidden>
       <div class="filters-grid">
         <div class="field field-search">
           <label for="search-input">Recherche</label>
-          <input type="search" id="search-input" placeholder="Nom du personnage…" autocomplete="off" spellcheck="false">
+          <input type="search" id="search-input" placeholder="Nom, clan, pouvoir, bonus…" autocomplete="off" spellcheck="false">
         </div>
         <div class="field">
           <span class="field-label" id="clan-label">Clan</span>
@@ -173,6 +200,19 @@
             <option value="bonus_reduit">Bonus réduit</option>
           </select>
         </div>
+        <div class="field">
+          <label for="power-filter">Puissance</label>
+          <select id="power-filter">
+            <option value="all">Toutes</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="damage-filter">Dégâts</label>
+          <select id="damage-filter">
+            <option value="all">Tous</option>
+          </select>
+        </div>
+      </div>
       </div>
     </section>
 
