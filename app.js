@@ -42,8 +42,8 @@
     puissance: { type: 'number', get: (card) => card.puissance },
     degats: { type: 'number', get: (card) => card.degats },
     prixMarket: { type: 'price', get: (card) => card.prixMarket },
-    statutTournoi: { type: 'rank', get: (card) => TOURNEY_RANK[card.statutTournoi] ?? 0 },
-    statutEfc: { type: 'rank', get: (card) => EFC_RANK[card.statutEfc] ?? 0 },
+    statutTournoi: { type: 'rank', get: (card) => TOURNEY_RANK[effectiveStatus(card, 'statutTournoi')] ?? 0 },
+    statutEfc: { type: 'rank', get: (card) => EFC_RANK[effectiveStatus(card, 'statutEfc')] ?? 0 },
   };
 
   // Curseurs à bornes : Niveau fixe 1–5 ; Puissance et Dégâts suivent les valeurs du catalogue.
@@ -93,6 +93,10 @@
   const nfDec = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
   const nfPct = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
 
+  // Collators réutilisés : localeCompare(locale, options) en recrée un à chaque appel.
+  const collatorText = new Intl.Collator('fr', { sensitivity: 'base' });
+  const collatorNum = new Intl.Collator('fr', { sensitivity: 'base', numeric: true });
+
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
       '&': '&amp;',
@@ -115,8 +119,27 @@
     return `${norm(clan)}|${norm(nom)}|${Number(niveau) || 0}`;
   }
 
+  // Caches par carte : clé de personnage, texte de recherche et niveaux max par personnage.
+  const charKeyCache = new WeakMap();
+  const haystackCache = new WeakMap();
+  let maxLevelsCache = null;
+
   function characterKey(card) {
-    return `${loose(card.clan)}|${loose(card.nom)}`;
+    let key = charKeyCache.get(card);
+    if (key === undefined) {
+      key = `${loose(card.clan)}|${loose(card.nom)}`;
+      charKeyCache.set(card, key);
+    }
+    return key;
+  }
+
+  function searchHaystack(card) {
+    let text = haystackCache.get(card);
+    if (text === undefined) {
+      text = loose(`${card.nom} ${card.clan} ${card.pouvoir} ${card.bonus}`);
+      haystackCache.set(card, text);
+    }
+    return text;
   }
 
   function formatInt(value) {
@@ -391,9 +414,9 @@
   }
 
   function compareDefault(a, b) {
-    const clanCmp = a.clan.localeCompare(b.clan, 'fr', { sensitivity: 'base' });
+    const clanCmp = collatorText.compare(a.clan, b.clan);
     if (clanCmp) return clanCmp;
-    const nameCmp = a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base', numeric: true });
+    const nameCmp = collatorNum.compare(a.nom, b.nom);
     if (nameCmp) return nameCmp;
     return a.niveau - b.niveau;
   }
@@ -420,7 +443,7 @@
 
     let cmp = 0;
     if (cfg.type === 'text') {
-      cmp = String(va ?? '').localeCompare(String(vb ?? ''), 'fr', { sensitivity: 'base', numeric: !!cfg.numeric });
+      cmp = (cfg.numeric ? collatorNum : collatorText).compare(String(va ?? ''), String(vb ?? ''));
     } else {
       cmp = Number(va) - Number(vb);
     }
@@ -428,9 +451,30 @@
     return compareDefault(a, b);
   }
 
+  // Ordre trié mis en cache par (champ, ordre) : le tri n'est recalculé qu'au changement de tri
+  // ou de données. Un sous-ensemble filtré est ensuite extrait de cet ordre en O(n).
+  const sortedOrderCache = new Map();
+
+  function sortedOrder(field, dir) {
+    const key = `${field}|${dir}`;
+    let order = sortedOrderCache.get(key);
+    if (!order) {
+      order = state.cards.slice().sort((a, b) => compareForSort(a, b, field, dir));
+      sortedOrderCache.set(key, order);
+    }
+    return order;
+  }
+
   function sortForDisplay(cards) {
     const { field, dir } = state.sort;
-    return cards.slice().sort((a, b) => compareForSort(a, b, field, dir));
+    const order = sortedOrder(field, dir);
+    if (cards.length === order.length) return order.slice();
+    const subset = new Set(cards);
+    const out = [];
+    for (let i = 0; i < order.length; i += 1) {
+      if (subset.has(order[i])) out.push(order[i]);
+    }
+    return out;
   }
 
   function setCards(list) {
@@ -441,6 +485,8 @@
       map.set(cardKey(card.clan, card.nom, card.niveau), card);
     });
     state.cards = Array.from(map.values());
+    maxLevelsCache = null;
+    sortedOrderCache.clear();
     sortCards();
   }
 
@@ -481,6 +527,7 @@
           existing.statutEfc = card.statutEfc;
           if (card.image) existing.image = card.image;
           if (card.imageClan) existing.imageClan = card.imageClan;
+          haystackCache.delete(existing);
           result.misesAJour += 1;
         } else {
           const fresh = { ...card, quantite: 0 };
@@ -514,6 +561,8 @@
       }
     });
 
+    maxLevelsCache = null;
+    sortedOrderCache.clear();
     return result;
   }
 
@@ -646,8 +695,8 @@
         card.quantite,
         card.pouvoir,
         card.bonus,
-        (TOURNEY[card.statutTournoi] || TOURNEY.autorisee).label,
-        (EFC[card.statutEfc] || EFC.autorisee).label,
+        (TOURNEY[effectiveStatus(card, 'statutTournoi')] || TOURNEY.autorisee).label,
+        (EFC[effectiveStatus(card, 'statutEfc')] || EFC.autorisee).label,
       ].map(csvCell).join(';'));
     });
 
@@ -749,7 +798,7 @@
     if (!els || !els.clanOptions) return;
     const counts = new Map();
     state.cards.forEach((card) => counts.set(card.clan, (counts.get(card.clan) || 0) + 1));
-    const clans = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'));
+    const clans = Array.from(counts.keys()).sort(collatorText.compare);
 
     Array.from(state.filters.clans).forEach((clan) => {
       if (!counts.has(clan)) state.filters.clans.delete(clan);
@@ -869,20 +918,21 @@
     const search = loose(filters.search);
 
     const searchTokens = search ? search.split(' ').filter(Boolean) : [];
-    const maxMap = filters.maxLevelOnly ? maxLevelsMap() : null;
+    const maxMap = maxLevelsMap();
+    const checkMaxLevel = filters.maxLevelOnly;
 
     return state.cards.filter((card) => {
       if (searchTokens.length) {
-        const haystack = loose(`${card.nom} ${card.clan} ${card.pouvoir} ${card.bonus}`);
+        const haystack = searchHaystack(card);
         if (!searchTokens.every((token) => haystack.includes(token))) return false;
       }
       if (filters.clans.size && !filters.clans.has(card.clan)) return false;
       if (filters.collection === 'owned' && card.quantite < 1) return false;
       if (filters.collection === 'missing' && card.quantite !== 0) return false;
       if (filters.collection === 'dupe' && card.quantite < 2) return false;
-      if (filters.tourney !== 'all' && card.statutTournoi !== filters.tourney) return false;
-      if (filters.efc !== 'all' && card.statutEfc !== filters.efc) return false;
-      if (maxMap) {
+      if (filters.tourney !== 'all' && effectiveStatus(card, 'statutTournoi') !== filters.tourney) return false;
+      if (filters.efc !== 'all' && effectiveStatus(card, 'statutEfc') !== filters.efc) return false;
+      if (checkMaxLevel) {
         const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
         if (card.niveau < maxLevel) return false;
       }
@@ -894,12 +944,28 @@
   }
 
   function maxLevelsMap() {
-    const map = new Map();
-    state.cards.forEach((card) => {
-      const key = characterKey(card);
-      map.set(key, Math.max(map.get(key) || 0, card.niveau));
-    });
-    return map;
+    if (!maxLevelsCache) {
+      const map = new Map();
+      state.cards.forEach((card) => {
+        const key = characterKey(card);
+        const level = Number(card.niveau) || 0;
+        if (!(map.get(key) >= level)) map.set(key, level);
+      });
+      maxLevelsCache = map;
+    }
+    return maxLevelsCache;
+  }
+
+  function maxLevelOf(card) {
+    return maxLevelsMap().get(characterKey(card)) || card.niveau;
+  }
+
+  // « Interdite max » ne s'applique qu'à la carte au niveau le plus haut du personnage.
+  // Aux niveaux inférieurs, la carte est autorisée.
+  function effectiveStatus(card, field) {
+    const value = card[field];
+    if (value === 'interdite_max' && card.niveau < maxLevelOf(card)) return 'autorisee';
+    return value;
   }
 
   function starsHtml(card, maxLevel) {
@@ -991,8 +1057,8 @@
         <td>${statsHtml(card)}</td>
         <td>${priceHtml(card)}</td>
         <td>${qtyHtml(card.quantite)}</td>
-        <td>${badgeHtml(TOURNEY, card.statutTournoi)}</td>
-        <td>${badgeHtml(EFC, card.statutEfc)}</td>
+        <td>${badgeHtml(TOURNEY, effectiveStatus(card, 'statutTournoi'))}</td>
+        <td>${badgeHtml(EFC, effectiveStatus(card, 'statutEfc'))}</td>
         <td>${abilitiesHtml(card)}</td>
       </tr>`;
     }).join('');
@@ -1016,8 +1082,8 @@
           ${gridFieldHtml('PUI / DÉG', statsHtml(card))}
           ${gridFieldHtml('Prix', priceHtml(card))}
           ${gridFieldHtml('Quantité', qtyHtml(card.quantite))}
-          ${gridFieldHtml('Tournoi', badgeHtml(TOURNEY, card.statutTournoi))}
-          ${gridFieldHtml('EFC', badgeHtml(EFC, card.statutEfc))}
+          ${gridFieldHtml('Tournoi', badgeHtml(TOURNEY, effectiveStatus(card, 'statutTournoi')))}
+          ${gridFieldHtml('EFC', badgeHtml(EFC, effectiveStatus(card, 'statutEfc')))}
           ${gridFieldHtml('Pouvoir &amp; Bonus', abilitiesHtml(card))}
         </dl>
       </article>`;
@@ -1039,12 +1105,53 @@
     els.kpiValueSub.textContent = `${formatInt(value)} Clintz · ${plural(copies, 'exemplaire possédé', 'exemplaires possédés')}`;
   }
 
+  // Rendu par lots : avec une grosse base, seules les premières cartes sont créées dans la page.
+  // Le bouton « Afficher plus de cartes » ajoute le lot suivant.
+  const RENDER_CHUNK = 100;
+  const rendered = { cards: [], shown: 0 };
+
+  function updateShowMore() {
+    if (!els.showMoreBtn) return;
+    const remaining = rendered.cards.length - rendered.shown;
+    if (remaining > 0) {
+      els.showMoreBtn.hidden = false;
+      els.showMoreBtn.textContent = `Afficher plus de cartes (${plural(remaining, 'restante', 'restantes')})`;
+    } else {
+      els.showMoreBtn.hidden = true;
+    }
+  }
+
+  function clearRendered() {
+    rendered.cards = [];
+    rendered.shown = 0;
+    els.cardsBody.innerHTML = '';
+    els.gridView.innerHTML = '';
+    updateShowMore();
+  }
+
+  function renderFirstChunk() {
+    const slice = rendered.cards.slice(0, rendered.shown);
+    const maxMap = maxLevelsMap();
+    if (state.view === 'grid') els.gridView.innerHTML = renderGrid(slice, maxMap);
+    else els.cardsBody.innerHTML = renderRows(slice, maxMap);
+    updateShowMore();
+  }
+
+  function showMoreCards() {
+    const next = rendered.cards.slice(rendered.shown, rendered.shown + RENDER_CHUNK);
+    if (!next.length) return;
+    rendered.shown += next.length;
+    const maxMap = maxLevelsMap();
+    if (state.view === 'grid') els.gridView.insertAdjacentHTML('beforeend', renderGrid(next, maxMap));
+    else els.cardsBody.insertAdjacentHTML('beforeend', renderRows(next, maxMap));
+    updateShowMore();
+  }
+
   function render() {
     if (!els) return;
     renderKpis();
 
     const cards = sortForDisplay(getFilteredCards());
-    const maxMap = maxLevelsMap();
     const total = state.cards.length;
 
     els.resultCount.textContent = total
@@ -1056,8 +1163,7 @@
     if (!total) {
       els.tableView.hidden = true;
       els.gridView.hidden = true;
-      els.cardsBody.innerHTML = '';
-      els.gridView.innerHTML = '';
+      clearRendered();
       els.emptyTitle.textContent = 'Aucune carte enregistrée';
       els.emptyText.textContent = "Importez un fichier HTML en mode « Catalogue maître » pour créer le catalogue, ou ouvrez une sauvegarde collection.json.";
       els.emptyState.hidden = false;
@@ -1067,8 +1173,7 @@
     if (!cards.length) {
       els.tableView.hidden = true;
       els.gridView.hidden = true;
-      els.cardsBody.innerHTML = '';
-      els.gridView.innerHTML = '';
+      clearRendered();
       els.emptyTitle.textContent = 'Aucun résultat';
       els.emptyText.textContent = 'Aucune carte ne correspond aux filtres sélectionnés.';
       els.emptyState.hidden = false;
@@ -1076,15 +1181,11 @@
     }
 
     els.emptyState.hidden = true;
-    if (state.view === 'grid') {
-      els.tableView.hidden = true;
-      els.gridView.hidden = false;
-      els.gridView.innerHTML = renderGrid(cards, maxMap);
-    } else {
-      els.gridView.hidden = true;
-      els.tableView.hidden = false;
-      els.cardsBody.innerHTML = renderRows(cards, maxMap);
-    }
+    els.tableView.hidden = state.view === 'grid';
+    els.gridView.hidden = state.view !== 'grid';
+    rendered.cards = cards;
+    rendered.shown = Math.min(cards.length, RENDER_CHUNK);
+    renderFirstChunk();
   }
 
   function setView(view) {
@@ -1331,6 +1432,7 @@
     els.backupInput.addEventListener('change', openBackup);
     els.reloadBtn.addEventListener('click', () => reloadFromServer(false));
     els.exportCsvBtn.addEventListener('click', exportCsv);
+    if (els.showMoreBtn) els.showMoreBtn.addEventListener('click', showMoreCards);
 
     // Filtres simples
     els.searchInput.addEventListener('input', () => {
@@ -1470,6 +1572,7 @@
       openBackupBtn: $('open-backup-btn'),
       reloadBtn: $('reload-btn'),
       exportCsvBtn: $('export-csv-btn'),
+      showMoreBtn: $('show-more-btn'),
       backupInput: $('backup-input'),
       saveHint: $('save-hint'),
       searchInput: $('search-input'),

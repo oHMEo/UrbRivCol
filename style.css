@@ -437,6 +437,12 @@ code {
   margin-top: 14px;
 }
 
+.btn-show-more {
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+}
+
 .btn-ghost {
   background: transparent;
   border-color: transparent;
