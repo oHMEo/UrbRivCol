@@ -33,6 +33,13 @@
 
   const EFC_RANK = { autorisee: 0, bonus_reduit: 1, interdite_max: 2, bannie_vote: 3, bannie_staff: 4 };
 
+  // Curseurs à bornes : Niveau fixe 1–5 ; Puissance et Dégâts suivent les valeurs du catalogue.
+  const RANGE_CONFIG = {
+    niveau: { field: 'niveau', floor: 1, ceiling: 5, fixed: true },
+    puissance: { field: 'puissance', floor: 1, ceiling: 10 },
+    degats: { field: 'degats', floor: 1, ceiling: 10 },
+  };
+
   /* ---------- État de l'application ---------- */
 
   const state = {
@@ -46,12 +53,14 @@
     filters: {
       search: '',
       clans: new Set(),
-      levels: new Set(),
       collection: 'all',
       tourney: 'all',
       efc: 'all',
-      puissance: 'all',
-      degats: 'all',
+    },
+    ranges: {
+      niveau: { min: 1, max: 5 },
+      puissance: { min: 1, max: 10 },
+      degats: { min: 1, max: 10 },
     },
   };
 
@@ -666,44 +675,96 @@
         </label>`).join('');
     }
     updateClanLabel();
-    refreshStatOptions();
+    refreshRanges();
   }
 
-  function fillStatSelect(select, field, allLabel) {
-    if (!select) return;
-    const values = Array.from(new Set(state.cards.map((card) => Number(card[field]) || 0))).sort((a, b) => a - b);
-    select.innerHTML = `<option value="all">${allLabel}</option>${
-      values.map((value) => `<option value="${value}">${formatInt(value)}</option>`).join('')
-    }`;
-    if (state.filters[field] !== 'all' && !values.includes(Number(state.filters[field]))) {
-      state.filters[field] = 'all';
+  function rangeEls(key) {
+    return {
+      field: $(`range-${key}`),
+      min: $(`range-${key}-min`),
+      max: $(`range-${key}-max`),
+      minValue: $(`range-${key}-min-value`),
+      maxValue: $(`range-${key}-max-value`),
+    };
+  }
+
+  // Échelle du curseur : 1–5 pour le Niveau ; valeurs observées pour Puissance et Dégâts.
+  function rangeScale(key) {
+    const cfg = RANGE_CONFIG[key];
+    if (cfg.fixed) return { min: cfg.floor, max: cfg.ceiling };
+    const values = state.cards.map((card) => Number(card[cfg.field]) || 0);
+    if (!values.length) return { min: cfg.floor, max: cfg.ceiling };
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    if (min === max) return { min: cfg.floor, max: cfg.ceiling };
+    return { min, max };
+  }
+
+  function updateRangeUi(key) {
+    const rEls = rangeEls(key);
+    if (!rEls.min || !rEls.max) return;
+    const scaleMin = Number(rEls.min.min);
+    const scaleMax = Number(rEls.max.max);
+    const range = state.ranges[key];
+    rEls.min.value = String(range.min);
+    rEls.max.value = String(range.max);
+    rEls.minValue.textContent = formatInt(range.min);
+    rEls.maxValue.textContent = formatInt(range.max);
+    const span = scaleMax - scaleMin;
+    const from = span > 0 ? (range.min - scaleMin) / span : 0;
+    const to = span > 0 ? (range.max - scaleMin) / span : 1;
+    if (rEls.field) {
+      rEls.field.style.setProperty('--from', from.toFixed(4));
+      rEls.field.style.setProperty('--to', to.toFixed(4));
     }
-    select.value = state.filters[field];
   }
 
-  function refreshStatOptions() {
-    if (!els) return;
-    fillStatSelect(els.powerFilter, 'puissance', 'Toutes');
-    fillStatSelect(els.damageFilter, 'degats', 'Tous');
+  function refreshRanges() {
+    Object.keys(RANGE_CONFIG).forEach((key) => {
+      const rEls = rangeEls(key);
+      if (!rEls.min || !rEls.max) return;
+      const oldMin = Number(rEls.min.min);
+      const oldMax = Number(rEls.max.max);
+      const scale = rangeScale(key);
+      const range = state.ranges[key];
+      const wasFull = range.min <= oldMin && range.max >= oldMax;
+      if (wasFull) {
+        range.min = scale.min;
+        range.max = scale.max;
+      } else {
+        range.min = Math.min(Math.max(range.min, scale.min), scale.max);
+        range.max = Math.min(Math.max(range.max, scale.min), scale.max);
+      }
+      rEls.min.min = String(scale.min);
+      rEls.min.max = String(scale.max);
+      rEls.max.min = String(scale.min);
+      rEls.max.max = String(scale.max);
+      updateRangeUi(key);
+    });
+  }
+
+  function resetRanges() {
+    Object.keys(RANGE_CONFIG).forEach((key) => {
+      const rEls = rangeEls(key);
+      if (!rEls.min || !rEls.max) return;
+      state.ranges[key].min = Number(rEls.min.min);
+      state.ranges[key].max = Number(rEls.max.max);
+      updateRangeUi(key);
+    });
   }
 
   function resetFilters() {
     state.filters.search = '';
     state.filters.clans.clear();
-    state.filters.levels.clear();
     state.filters.collection = 'all';
     state.filters.tourney = 'all';
     state.filters.efc = 'all';
-    state.filters.puissance = 'all';
-    state.filters.degats = 'all';
 
     els.searchInput.value = '';
     els.collectionFilter.value = 'all';
     els.tourneyFilter.value = 'all';
     els.efcFilter.value = 'all';
-    els.powerFilter.value = 'all';
-    els.damageFilter.value = 'all';
-    els.levelChips.querySelectorAll('button[data-level]').forEach((btn) => btn.setAttribute('aria-pressed', 'false'));
+    resetRanges();
     els.clanOptions.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
     updateClanLabel();
     render();
@@ -711,6 +772,7 @@
 
   function getFilteredCards() {
     const filters = state.filters;
+    const ranges = state.ranges;
     const search = loose(filters.search);
 
     const searchTokens = search ? search.split(' ').filter(Boolean) : [];
@@ -721,14 +783,14 @@
         if (!searchTokens.every((token) => haystack.includes(token))) return false;
       }
       if (filters.clans.size && !filters.clans.has(card.clan)) return false;
-      if (filters.levels.size && !filters.levels.has(card.niveau)) return false;
       if (filters.collection === 'owned' && card.quantite < 1) return false;
       if (filters.collection === 'missing' && card.quantite !== 0) return false;
       if (filters.collection === 'dupe' && card.quantite < 2) return false;
       if (filters.tourney !== 'all' && card.statutTournoi !== filters.tourney) return false;
       if (filters.efc !== 'all' && card.statutEfc !== filters.efc) return false;
-      if (filters.puissance !== 'all' && Number(card.puissance) !== Number(filters.puissance)) return false;
-      if (filters.degats !== 'all' && Number(card.degats) !== Number(filters.degats)) return false;
+      if (Number(card.niveau) < ranges.niveau.min || Number(card.niveau) > ranges.niveau.max) return false;
+      if (Number(card.puissance) < ranges.puissance.min || Number(card.puissance) > ranges.puissance.max) return false;
+      if (Number(card.degats) < ranges.degats.min || Number(card.degats) > ranges.degats.max) return false;
       return true;
     });
   }
@@ -1188,15 +1250,27 @@
       state.filters.efc = els.efcFilter.value;
       render();
     });
-    els.powerFilter.addEventListener('change', () => {
-      state.filters.puissance = els.powerFilter.value;
-      render();
-    });
-    els.damageFilter.addEventListener('change', () => {
-      state.filters.degats = els.damageFilter.value;
-      render();
-    });
     els.resetFiltersBtn.addEventListener('click', resetFilters);
+
+    // Curseurs à bornes (Niveau, Puissance, Dégâts) : un curseur pousse l'autre s'il le dépasse.
+    Object.keys(RANGE_CONFIG).forEach((key) => {
+      const rEls = rangeEls(key);
+      if (!rEls.min || !rEls.max) return;
+      const handle = (which) => () => {
+        let min = Number(rEls.min.value);
+        let max = Number(rEls.max.value);
+        if (min > max) {
+          if (which === 'min') max = min;
+          else min = max;
+        }
+        state.ranges[key].min = min;
+        state.ranges[key].max = max;
+        updateRangeUi(key);
+        render();
+      };
+      rEls.min.addEventListener('input', handle('min'));
+      rEls.max.addEventListener('input', handle('max'));
+    });
 
     // Multiselect des clans
     els.clanBtn.addEventListener('click', (event) => {
@@ -1229,17 +1303,6 @@
     document.addEventListener('click', closeClanPanel);
     document.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') closeClanPanel();
-    });
-
-    // Filtre niveaux
-    els.levelChips.addEventListener('click', (event) => {
-      const btn = event.target.closest('button[data-level]');
-      if (!btn) return;
-      const level = Number(btn.dataset.level);
-      if (state.filters.levels.has(level)) state.filters.levels.delete(level);
-      else state.filters.levels.add(level);
-      btn.setAttribute('aria-pressed', String(state.filters.levels.has(level)));
-      render();
     });
 
     // Changement de vue
@@ -1301,12 +1364,9 @@
       clanBtnLabel: $('clan-btn-label'),
       clanPanel: $('clan-panel'),
       clanOptions: $('clan-options'),
-      levelChips: $('level-chips'),
       collectionFilter: $('collection-filter'),
       tourneyFilter: $('tourney-filter'),
       efcFilter: $('efc-filter'),
-      powerFilter: $('power-filter'),
-      damageFilter: $('damage-filter'),
       resetFiltersBtn: $('reset-filters-btn'),
       resultCount: $('result-count'),
       viewTableBtn: $('view-table-btn'),

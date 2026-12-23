@@ -162,16 +162,6 @@
           </div>
         </div>
         <div class="field">
-          <span class="field-label" id="level-label">Niveau</span>
-          <div class="chips" id="level-chips" role="group" aria-labelledby="level-label">
-            <button type="button" class="chip-toggle" data-level="1" aria-pressed="false" aria-label="Niveau 1" title="Niveau 1"><span class="chip-star" aria-hidden="true">★</span>1</button>
-            <button type="button" class="chip-toggle" data-level="2" aria-pressed="false" aria-label="Niveau 2" title="Niveau 2"><span class="chip-star" aria-hidden="true">★</span>2</button>
-            <button type="button" class="chip-toggle" data-level="3" aria-pressed="false" aria-label="Niveau 3" title="Niveau 3"><span class="chip-star" aria-hidden="true">★</span>3</button>
-            <button type="button" class="chip-toggle" data-level="4" aria-pressed="false" aria-label="Niveau 4" title="Niveau 4"><span class="chip-star" aria-hidden="true">★</span>4</button>
-            <button type="button" class="chip-toggle" data-level="5" aria-pressed="false" aria-label="Niveau 5" title="Niveau 5"><span class="chip-star" aria-hidden="true">★</span>5</button>
-          </div>
-        </div>
-        <div class="field">
           <label for="collection-filter">Collection</label>
           <select id="collection-filter">
             <option value="all">Toutes</option>
@@ -200,17 +190,37 @@
             <option value="bonus_reduit">Bonus réduit</option>
           </select>
         </div>
-        <div class="field">
-          <label for="power-filter">Puissance</label>
-          <select id="power-filter">
-            <option value="all">Toutes</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="damage-filter">Dégâts</label>
-          <select id="damage-filter">
-            <option value="all">Tous</option>
-          </select>
+        <div class="ranges" role="group" aria-label="Bornes Niveau, Puissance et Dégâts">
+          <div class="range-field" id="range-niveau">
+            <span class="range-icon" title="Niveau" aria-hidden="true">⭐</span>
+            <span class="range-value" id="range-niveau-min-value">1</span>
+            <div class="range-slider">
+              <div class="range-track" aria-hidden="true"><span class="range-fill"></span></div>
+              <input type="range" id="range-niveau-min" min="1" max="5" step="1" value="1" aria-label="Niveau minimum">
+              <input type="range" id="range-niveau-max" min="1" max="5" step="1" value="5" aria-label="Niveau maximum">
+            </div>
+            <span class="range-value" id="range-niveau-max-value">5</span>
+          </div>
+          <div class="range-field" id="range-puissance">
+            <span class="range-icon" title="Puissance" aria-hidden="true">👊</span>
+            <span class="range-value" id="range-puissance-min-value">1</span>
+            <div class="range-slider">
+              <div class="range-track" aria-hidden="true"><span class="range-fill"></span></div>
+              <input type="range" id="range-puissance-min" min="1" max="10" step="1" value="1" aria-label="Puissance minimum">
+              <input type="range" id="range-puissance-max" min="1" max="10" step="1" value="10" aria-label="Puissance maximum">
+            </div>
+            <span class="range-value" id="range-puissance-max-value">10</span>
+          </div>
+          <div class="range-field" id="range-degats">
+            <span class="range-icon" title="Dégâts" aria-hidden="true">🔥</span>
+            <span class="range-value" id="range-degats-min-value">1</span>
+            <div class="range-slider">
+              <div class="range-track" aria-hidden="true"><span class="range-fill"></span></div>
+              <input type="range" id="range-degats-min" min="1" max="10" step="1" value="1" aria-label="Dégâts minimum">
+              <input type="range" id="range-degats-max" min="1" max="10" step="1" value="10" aria-label="Dégâts maximum">
+            </div>
+            <span class="range-value" id="range-degats-max-value">10</span>
+          </div>
         </div>
       </div>
       </div>
