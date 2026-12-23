@@ -1,0 +1,1270 @@
+/* ==========================================================================
+   Urban Rivals — Gestion de collection
+   - Lecture des fichiers HTML exportés (structure .ur-card-container)
+   - Mode 1 : catalogue maître (upsert sur la clé Clan + Nom + Niveau)
+   - Mode 2 : collection du joueur (mise à jour des quantités possédées)
+   - Sauvegarde dans collection.json (+ copie locale dans le navigateur)
+   ========================================================================== */
+
+(() => {
+  'use strict';
+
+  /* ---------- Constantes ---------- */
+
+  const STORAGE_KEY = 'ur-collection-v1';
+  const VIEW_KEY = 'ur-view-mode';
+
+  const VALID_TOURNEY = ['autorisee', 'bannie', 'interdite_max'];
+  const VALID_EFC = ['autorisee', 'bannie_staff', 'bannie_vote', 'interdite_max', 'bonus_reduit'];
+
+  const TOURNEY = {
+    autorisee: { label: 'Autorisée', cls: 'badge-ok', title: 'Autorisée en Tournoi' },
+    bannie: { label: 'Bannie', cls: 'badge-danger', title: 'Bannie par le staff du Tournoi' },
+    interdite_max: { label: 'Interdite max', cls: 'badge-warn', title: 'Évolution maximale interdite par le staff du Tournoi' },
+  };
+
+  const EFC = {
+    autorisee: { label: 'Autorisée', cls: 'badge-ok', title: 'Autorisée en EFC' },
+    bannie_staff: { label: 'Bannie staff', cls: 'badge-danger', title: "Bannie par le staff de l'EFC" },
+    bannie_vote: { label: 'Bannie vote', cls: 'badge-danger', title: 'Bannie par le vote des joueurs' },
+    interdite_max: { label: 'Interdite max', cls: 'badge-warn', title: 'Évolution maximale interdite en EFC' },
+    bonus_reduit: { label: 'Bonus réduit', cls: 'badge-info', title: 'Bonus de points réduit en EFC' },
+  };
+
+  const EFC_RANK = { autorisee: 0, bonus_reduit: 1, interdite_max: 2, bannie_vote: 3, bannie_staff: 4 };
+
+  /* ---------- État de l'application ---------- */
+
+  const state = {
+    cards: [],
+    view: 'table',
+    mode: 'master',
+    inventoryStrategy: 'set',
+    dirty: false,
+    fileHandle: null,
+    pendingFiles: [],
+    filters: {
+      search: '',
+      clans: new Set(),
+      levels: new Set(),
+      collection: 'all',
+      tourney: 'all',
+      efc: 'all',
+    },
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  let els = null;
+  let toastTimer = null;
+
+  /* ---------- Utilitaires génériques ---------- */
+
+  const nfInt = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 0 });
+  const nfDec = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 2 });
+  const nfPct = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
+
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[ch]));
+  }
+
+  function norm(value) {
+    return String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function loose(value) {
+    return norm(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function cardKey(clan, nom, niveau) {
+    return `${norm(clan)}|${norm(nom)}|${Number(niveau) || 0}`;
+  }
+
+  function characterKey(card) {
+    return `${loose(card.clan)}|${loose(card.nom)}`;
+  }
+
+  function formatInt(value) {
+    return nfInt.format(Math.round(Number(value) || 0));
+  }
+
+  function formatClintz(value) {
+    if (value == null || !Number.isFinite(Number(value))) return '—';
+    const n = Number(value);
+    const abs = Math.abs(n);
+    if (abs >= 1e9) return `${nfDec.format(n / 1e9)} Md`;
+    if (abs >= 1e6) return `${nfDec.format(n / 1e6)} M`;
+    if (abs >= 1e3) return `${nfDec.format(n / 1e3)} K`;
+    return nfInt.format(n);
+  }
+
+  function formatPct(value) {
+    return `${nfPct.format(value)} %`;
+  }
+
+  function plural(count, singular, pluralForm) {
+    return `${formatInt(count)} ${count > 1 ? (pluralForm || `${singular}s`) : singular}`;
+  }
+
+  function safeUrl(url) {
+    if (typeof url !== 'string') return '';
+    const value = url.trim();
+    return /^https?:\/\//i.test(value) ? value : '';
+  }
+
+  /* ---------- Analyse HTML (DOMParser) ---------- */
+
+  function textOf(el) {
+    return el ? String(el.textContent || '').replace(/\s+/g, ' ').trim() : '';
+  }
+
+  /**
+   * Convertit un prix texte ("1.7M", "199K", "1 700 000") en Clintz.
+   * Retourne null si le prix est absent ou illisible.
+   */
+  function parsePrice(raw) {
+    if (raw == null) return null;
+    let text = String(raw)
+      .replace(/[\u00a0\u202f]/g, ' ')
+      .replace(/clintz/gi, '')
+      .trim();
+    if (!text) return null;
+    text = text.replace(/\s+/g, '');
+    const match = text.match(/^(\d[\d.,]*)([kmb])?$/i);
+    if (!match) return null;
+
+    let num = match[1];
+    const suffix = (match[2] || '').toLowerCase();
+    let multiplier = 1;
+    if (suffix === 'k') multiplier = 1e3;
+    else if (suffix === 'm') multiplier = 1e6;
+    else if (suffix === 'b') multiplier = 1e9;
+
+    const separators = (num.match(/[.,]/g) || []).length;
+    if (separators > 1) {
+      if (/^\d{1,3}([.,]\d{3})+$/.test(num)) num = num.replace(/[.,]/g, ''); // 1.700.000
+      else return null;
+    } else if (separators === 1) {
+      const parts = num.split(/[.,]/);
+      if (multiplier === 1 && parts[1].length === 3) num = parts[0] + parts[1]; // 1.700 -> 1700
+      else num = `${parts[0]}.${parts[1]}`;
+    }
+
+    const value = Number(num) * multiplier;
+    return Number.isFinite(value) ? Math.round(value) : null;
+  }
+
+  function clanFromUrl(url) {
+    if (!url) return '';
+    let file = String(url);
+    try {
+      file = decodeURIComponent(file);
+    } catch (_) {
+      /* on garde l'URL brute */
+    }
+    file = file.split('?')[0].split('#')[0].split('/').pop() || '';
+    const base = file
+      .replace(/\.[a-z0-9]+$/i, '')
+      .replace(/[_\-]\d+$/, '')
+      .replace(/[_\-]+/g, ' ')
+      .trim();
+    if (!base) return '';
+    return base.toLowerCase().replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+  }
+
+  function classifyTourney(file, alt) {
+    if (file.includes('tourney-ban-maxed')) return 'interdite_max';
+    if (file === 'icon-tourney-ban.png' || file.includes('tourney-ban.png')) return 'bannie';
+    if (!file.includes('tourney') && alt.includes('tournoi')) {
+      if (alt.includes('max')) return 'interdite_max';
+      if (alt.includes('banni')) return 'bannie';
+    }
+    return null;
+  }
+
+  function classifyEfc(file, alt) {
+    if (file.includes('efc-ban-staff')) return 'bannie_staff';
+    if (file.includes('efc-ban-vote')) return 'bannie_vote';
+    if (file.includes('efc-ban-maxed')) return 'interdite_max';
+    if (file.includes('efc-bonus-low')) return 'bonus_reduit';
+    if (!file.includes('efc') && (alt.includes('efc') || alt.includes('fight club'))) {
+      if (alt.includes('staff')) return 'bannie_staff';
+      if (alt.includes('vote')) return 'bannie_vote';
+      if (alt.includes('max')) return 'interdite_max';
+      if (alt.includes('inférieur') || alt.includes('reduit') || alt.includes('réduit')) return 'bonus_reduit';
+    }
+    return null;
+  }
+
+  /**
+   * Extrait une carte depuis un nœud <li class="ur-card-container">.
+   * Retourne null si la carte est inexploitable (clan ou nom absent).
+   */
+  function parseCard(node) {
+    const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
+    if (!root) return null;
+
+    const clanImg = root.querySelector('img.card-clan');
+    const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
+    const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
+    const clan = clanAlt || clanFromUrl(imageClan);
+    if (!clan) return null;
+
+    const nom = textOf(root.querySelector('.card-name'));
+    if (!nom) return null;
+
+    // Niveau : étoiles jaunes en priorité, sinon data-level, sinon étoiles affichées.
+    let niveau = 0;
+    const starsBox = root.querySelector('.card-stars') || root.querySelector('.card-progress');
+    if (starsBox) niveau = starsBox.querySelectorAll('i.fa-star.text-yellow').length;
+    if (!niveau) {
+      const dataLevel = Number.parseInt(root.getAttribute('data-level'), 10);
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau && starsBox) niveau = starsBox.querySelectorAll('i.fa-star').length;
+    niveau = Math.min(5, Math.max(1, niveau || 1));
+
+    // Prix du marché
+    const priceEl = root.querySelector('.card-data-container p') || root.querySelector('.card-data-container');
+    const prixMarket = parsePrice(textOf(priceEl));
+
+    const puissance = Number.parseInt(textOf(root.querySelector('.card-power')), 10);
+    const degats = Number.parseInt(textOf(root.querySelector('.card-damage')), 10);
+
+    // Pouvoir
+    const abilitySpans = root.querySelectorAll('.card-ability span');
+    let pouvoir = '';
+    if (abilitySpans.length) {
+      pouvoir = Array.from(abilitySpans).map((s) => textOf(s)).filter(Boolean).join(' ');
+    }
+    if (!pouvoir) pouvoir = textOf(root.querySelector('.card-ability'));
+
+    const bonus = textOf(root.querySelector('.card-bonus'));
+
+    // Quantité possédée
+    let quantite = 0;
+    const copiesEl = root.querySelector('.card-copies') || node.querySelector('.card-copies');
+    if (copiesEl) {
+      const exact = Number.parseInt(copiesEl.getAttribute('data-exact'), 10);
+      if (Number.isFinite(exact)) {
+        quantite = Math.max(0, exact);
+      } else {
+        const digits = textOf(copiesEl).replace(/\D/g, '');
+        quantite = digits ? Number.parseInt(digits, 10) : 0;
+      }
+    } else if ((node.classList && node.classList.contains('is-missing')) || root.classList.contains('grayscale')) {
+      quantite = 0;
+    }
+
+    // Restrictions de compétition
+    let statutTournoi = 'autorisee';
+    let statutEfc = 'autorisee';
+    root.querySelectorAll('.card-bans img').forEach((img) => {
+      const src = String(img.getAttribute('src') || '');
+      const alt = String(img.getAttribute('alt') || '').toLowerCase();
+      const file = (src.split('?')[0].split('#')[0].split('/').pop() || '').toLowerCase();
+
+      const tourneyHit = classifyTourney(file, alt);
+      if (tourneyHit === 'bannie') statutTournoi = 'bannie';
+      else if (tourneyHit === 'interdite_max' && statutTournoi !== 'bannie') statutTournoi = 'interdite_max';
+
+      const efcHit = classifyEfc(file, alt);
+      if (efcHit && EFC_RANK[efcHit] > EFC_RANK[statutEfc]) statutEfc = efcHit;
+    });
+
+    const picture = root.querySelector('img.card-picture');
+
+    return {
+      clan,
+      nom,
+      niveau,
+      prixMarket,
+      quantite,
+      puissance: Number.isFinite(puissance) ? puissance : 0,
+      degats: Number.isFinite(degats) ? degats : 0,
+      pouvoir,
+      bonus,
+      statutTournoi,
+      statutEfc,
+      image: picture ? safeUrl(picture.getAttribute('src')) || null : null,
+      imageClan,
+    };
+  }
+
+  /**
+   * Lit un document HTML et retourne les cartes détectées.
+   * Le sélecteur de référence est li.ur-card-container.
+   */
+  function parseHtmlCards(html) {
+    const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    let nodes = Array.from(doc.querySelectorAll('li.ur-card-container'));
+    if (!nodes.length) nodes = Array.from(doc.querySelectorAll('.ur-card-container'));
+
+    const cards = [];
+    let ignored = 0;
+    nodes.forEach((node) => {
+      try {
+        const card = parseCard(node);
+        if (card) cards.push(card);
+        else ignored += 1;
+      } catch (_) {
+        ignored += 1;
+      }
+    });
+    return { cards, total: nodes.length, ignored };
+  }
+
+  /* ---------- Modèle de données ---------- */
+
+  function normalizeCard(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const clan = String(raw.clan ?? '').replace(/\s+/g, ' ').trim();
+    const nom = String(raw.nom ?? '').replace(/\s+/g, ' ').trim();
+    if (!clan || !nom) return null;
+
+    let niveau = Number.parseInt(raw.niveau, 10);
+    if (!Number.isFinite(niveau)) return null;
+    niveau = Math.min(5, Math.max(1, niveau));
+
+    let prix = raw.prixMarket;
+    if (prix === null || prix === undefined || prix === '') prix = null;
+    else {
+      prix = Number(prix);
+      if (!Number.isFinite(prix)) prix = null;
+    }
+
+    const intOr = (value, fallback) => {
+      const parsed = Number.parseInt(value, 10);
+      return Number.isFinite(parsed) ? parsed : fallback;
+    };
+
+    return {
+      clan,
+      nom,
+      niveau,
+      prixMarket: prix === null ? null : Math.max(0, Math.round(prix)),
+      quantite: Math.max(0, intOr(raw.quantite, 0)),
+      puissance: Math.max(0, intOr(raw.puissance, 0)),
+      degats: Math.max(0, intOr(raw.degats, 0)),
+      pouvoir: typeof raw.pouvoir === 'string' ? raw.pouvoir.replace(/\s+/g, ' ').trim() : '',
+      bonus: typeof raw.bonus === 'string' ? raw.bonus.replace(/\s+/g, ' ').trim() : '',
+      statutTournoi: VALID_TOURNEY.includes(raw.statutTournoi) ? raw.statutTournoi : 'autorisee',
+      statutEfc: VALID_EFC.includes(raw.statutEfc) ? raw.statutEfc : 'autorisee',
+      image: safeUrl(raw.image) || null,
+      imageClan: safeUrl(raw.imageClan) || null,
+    };
+  }
+
+  function sortCards() {
+    state.cards.sort((a, b) => {
+      const clanCmp = a.clan.localeCompare(b.clan, 'fr', { sensitivity: 'base' });
+      if (clanCmp) return clanCmp;
+      const nameCmp = a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base', numeric: true });
+      if (nameCmp) return nameCmp;
+      return a.niveau - b.niveau;
+    });
+  }
+
+  function setCards(list) {
+    const map = new Map();
+    (Array.isArray(list) ? list : []).forEach((raw) => {
+      const card = normalizeCard(raw);
+      if (!card) return;
+      map.set(cardKey(card.clan, card.nom, card.niveau), card);
+    });
+    state.cards = Array.from(map.values());
+    sortCards();
+  }
+
+  function buildIndex() {
+    const index = new Map();
+    state.cards.forEach((card) => index.set(cardKey(card.clan, card.nom, card.niveau), card));
+    return index;
+  }
+
+  /**
+   * Applique un lot de cartes sur la base, selon le mode choisi.
+   * - master    : upsert des caractéristiques, quantité inchangée (0 à la création).
+   * - inventaire: quantités définies (set) ou incrémentées (add) ; carte orpheline créée.
+   */
+  function applyImport(mode, strategy, cards) {
+    const index = buildIndex();
+    const result = {
+      lues: cards.length,
+      creees: 0,
+      misesAJour: 0,
+      quantitesModifiees: 0,
+      cartesAjoutees: 0,
+      exemplairesAjoutes: 0,
+    };
+
+    cards.forEach((card) => {
+      const key = cardKey(card.clan, card.nom, card.niveau);
+      const existing = index.get(key);
+
+      if (mode === 'master') {
+        if (existing) {
+          existing.prixMarket = card.prixMarket;
+          existing.puissance = card.puissance;
+          existing.degats = card.degats;
+          existing.pouvoir = card.pouvoir;
+          existing.bonus = card.bonus;
+          existing.statutTournoi = card.statutTournoi;
+          existing.statutEfc = card.statutEfc;
+          if (card.image) existing.image = card.image;
+          if (card.imageClan) existing.imageClan = card.imageClan;
+          result.misesAJour += 1;
+        } else {
+          const fresh = { ...card, quantite: 0 };
+          state.cards.push(fresh);
+          index.set(key, fresh);
+          result.creees += 1;
+        }
+        return;
+      }
+
+      // Mode inventaire
+      if (existing) {
+        const before = existing.quantite;
+        const after = strategy === 'set' ? Math.max(0, card.quantite) : before + Math.max(0, card.quantite);
+        if (after !== before) result.quantitesModifiees += 1;
+        if (after > before) {
+          result.cartesAjoutees += 1;
+          result.exemplairesAjoutes += after - before;
+        }
+        existing.quantite = after;
+        result.misesAJour += 1;
+      } else {
+        const fresh = { ...card, quantite: Math.max(0, card.quantite) };
+        state.cards.push(fresh);
+        index.set(key, fresh);
+        result.creees += 1;
+        if (fresh.quantite > 0) {
+          result.cartesAjoutees += 1;
+          result.exemplairesAjoutes += fresh.quantite;
+        }
+      }
+    });
+
+    return result;
+  }
+
+  /* ---------- Sérialisation / sauvegarde ---------- */
+
+  function serialize() {
+    return {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      cards: state.cards.map((card) => ({
+        clan: card.clan,
+        nom: card.nom,
+        niveau: card.niveau,
+        prixMarket: card.prixMarket,
+        quantite: card.quantite,
+        puissance: card.puissance,
+        degats: card.degats,
+        pouvoir: card.pouvoir,
+        bonus: card.bonus,
+        statutTournoi: card.statutTournoi,
+        statutEfc: card.statutEfc,
+        image: card.image || null,
+        imageClan: card.imageClan || null,
+      })),
+    };
+  }
+
+  function persistLocal() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ cards: state.cards, dirty: state.dirty }));
+    } catch (_) {
+      /* stockage local indisponible ou plein : la sauvegarde fichier reste possible */
+    }
+  }
+
+  function readLocal() {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.cards)) return null;
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function updateStatus() {
+    if (!els || !els.status) return;
+    if (state.dirty) {
+      els.status.dataset.state = 'dirty';
+      els.statusText.textContent = 'Modifications non enregistrées';
+    } else {
+      els.status.dataset.state = 'clean';
+      els.statusText.textContent = 'À jour avec collection.json';
+    }
+  }
+
+  function setDirty(value) {
+    state.dirty = !!value;
+    persistLocal();
+    updateStatus();
+  }
+
+  function downloadTextFile(filename, text) {
+    const blob = new Blob([text], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+  }
+
+  async function saveCollection() {
+    const text = `${JSON.stringify(serialize(), null, 2)}\n`;
+
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        if (!state.fileHandle) {
+          state.fileHandle = await window.showSaveFilePicker({
+            suggestedName: 'collection.json',
+            types: [{ description: 'Sauvegarde JSON', accept: { 'application/json': ['.json'] } }],
+          });
+        }
+        const writable = await state.fileHandle.createWritable();
+        await writable.write(text);
+        await writable.close();
+        setDirty(false);
+        toast('Collection enregistrée dans collection.json.', 'success');
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+        state.fileHandle = null;
+      }
+    }
+
+    downloadTextFile('collection.json', text);
+    toast('collection.json téléchargé. Remplacez le collection.json du projet par ce fichier.', 'success', 5500);
+  }
+
+  async function reloadFromServer(initial = false) {
+    try {
+      const response = await window.fetch('collection.json', { cache: 'no-store' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (!data || !Array.isArray(data.cards)) throw new Error('liste « cards » absente');
+
+      state.fileHandle = null;
+      setCards(data.cards);
+      state.dirty = false;
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+      } catch (_) {
+        /* ignoré */
+      }
+      updateStatus();
+      refreshClanOptions();
+      render();
+      if (!initial) toast(`collection.json rechargé : ${plural(state.cards.length, 'carte')}.`, 'success');
+      return true;
+    } catch (error) {
+      if (initial) {
+        setCards([]);
+        state.dirty = false;
+        if (els && els.status) {
+          els.status.dataset.state = 'error';
+          els.statusText.textContent = 'collection.json non chargé';
+        }
+        refreshClanOptions();
+        render();
+        toast("Impossible de charger collection.json. Servez le dossier via un serveur local ou utilisez « Ouvrir une sauvegarde .json ».", 'error', 6500);
+      } else {
+        toast(`Impossible de charger collection.json : ${error.message}`, 'error', 5000);
+      }
+      return false;
+    }
+  }
+
+  async function openBackup() {
+    const file = els.backupInput.files && els.backupInput.files[0];
+    els.backupInput.value = '';
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || !Array.isArray(data.cards)) throw new Error('liste « cards » introuvable');
+      state.fileHandle = null;
+      setCards(data.cards);
+      refreshClanOptions();
+      setDirty(true);
+      render();
+      toast(`Sauvegarde « ${file.name} » chargée : ${plural(state.cards.length, 'carte')}.`, 'success');
+    } catch (error) {
+      toast(`Fichier de sauvegarde invalide : ${error.message}`, 'error', 5000);
+    }
+  }
+
+  /* ---------- Interface : notifications, filtres, rendu ---------- */
+
+  function toast(message, type = 'info', duration = 3800) {
+    if (!els || !els.toast) return;
+    els.toast.textContent = message;
+    els.toast.className = `toast show ${type}`;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => {
+      els.toast.className = 'toast';
+    }, duration);
+  }
+
+  function closeClanPanel() {
+    if (!els || !els.clanPanel || els.clanPanel.hidden) return;
+    els.clanPanel.hidden = true;
+    els.clanBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  function updateClanLabel() {
+    const selected = Array.from(state.filters.clans);
+    if (!selected.length) {
+      els.clanBtnLabel.textContent = 'Tous les clans';
+      els.clanBtn.title = 'Tous les clans';
+    } else if (selected.length === 1) {
+      els.clanBtnLabel.textContent = selected[0];
+      els.clanBtn.title = selected[0];
+    } else {
+      els.clanBtnLabel.textContent = `${selected.length} clans sélectionnés`;
+      els.clanBtn.title = selected.join(', ');
+    }
+  }
+
+  function refreshClanOptions() {
+    if (!els || !els.clanOptions) return;
+    const counts = new Map();
+    state.cards.forEach((card) => counts.set(card.clan, (counts.get(card.clan) || 0) + 1));
+    const clans = Array.from(counts.keys()).sort((a, b) => a.localeCompare(b, 'fr'));
+
+    Array.from(state.filters.clans).forEach((clan) => {
+      if (!counts.has(clan)) state.filters.clans.delete(clan);
+    });
+
+    if (!clans.length) {
+      els.clanOptions.innerHTML = '<p class="ms-empty">Aucun clan disponible</p>';
+    } else {
+      els.clanOptions.innerHTML = clans.map((clan) => `
+        <label class="ms-option">
+          <input type="checkbox" value="${esc(clan)}"${state.filters.clans.has(clan) ? ' checked' : ''}>
+          <span class="ms-name">${esc(clan)}</span>
+          <span class="ms-count">${formatInt(counts.get(clan))}</span>
+        </label>`).join('');
+    }
+    updateClanLabel();
+  }
+
+  function resetFilters() {
+    state.filters.search = '';
+    state.filters.clans.clear();
+    state.filters.levels.clear();
+    state.filters.collection = 'all';
+    state.filters.tourney = 'all';
+    state.filters.efc = 'all';
+
+    els.searchInput.value = '';
+    els.collectionFilter.value = 'all';
+    els.tourneyFilter.value = 'all';
+    els.efcFilter.value = 'all';
+    els.levelChips.querySelectorAll('button[data-level]').forEach((btn) => btn.setAttribute('aria-pressed', 'false'));
+    els.clanOptions.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
+    updateClanLabel();
+    render();
+  }
+
+  function getFilteredCards() {
+    const filters = state.filters;
+    const search = loose(filters.search);
+
+    return state.cards.filter((card) => {
+      if (search && !loose(card.nom).includes(search)) return false;
+      if (filters.clans.size && !filters.clans.has(card.clan)) return false;
+      if (filters.levels.size && !filters.levels.has(card.niveau)) return false;
+      if (filters.collection === 'owned' && card.quantite < 1) return false;
+      if (filters.collection === 'missing' && card.quantite !== 0) return false;
+      if (filters.collection === 'dupe' && card.quantite < 2) return false;
+      if (filters.tourney !== 'all' && card.statutTournoi !== filters.tourney) return false;
+      if (filters.efc !== 'all' && card.statutEfc !== filters.efc) return false;
+      return true;
+    });
+  }
+
+  function maxLevelsMap() {
+    const map = new Map();
+    state.cards.forEach((card) => {
+      const key = characterKey(card);
+      map.set(key, Math.max(map.get(key) || 0, card.niveau));
+    });
+    return map;
+  }
+
+  function starsHtml(card, maxLevel) {
+    const max = Math.max(maxLevel || card.niveau, card.niveau, 1);
+    let out = '';
+    for (let i = 1; i <= max; i += 1) {
+      out += `<span class="star${i <= card.niveau ? ' on' : ''}" aria-hidden="true">★</span>`;
+    }
+    return `<span class="stars" title="Niveau ${card.niveau} / ${max}" aria-label="Niveau ${card.niveau} sur ${max}">${out}</span>`;
+  }
+
+  function badgeHtml(map, value) {
+    const info = map[value] || map.autorisee;
+    return `<span class="badge ${info.cls}" title="${esc(info.title)}">${esc(info.label)}</span>`;
+  }
+
+  function qtyHtml(q) {
+    if (q <= 0) return '<span class="qty qty-missing" title="Carte manquante">Manquante</span>';
+    if (q === 1) return '<span class="qty qty-owned" title="1 exemplaire possédé">×1</span>';
+    const title = `${formatInt(q)} exemplaires possédés (en double)`;
+    return `<span class="qty qty-dupe" title="${esc(title)}">×${formatInt(q)}</span>`;
+  }
+
+  function mediaHtml(card) {
+    const pic = safeUrl(card.image);
+    return pic
+      ? `<img src="${esc(pic)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : '<span>UR</span>';
+  }
+
+  function clanHtml(card) {
+    const clanPic = safeUrl(card.imageClan);
+    const icon = clanPic
+      ? `<img class="clan-icon" src="${esc(clanPic)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+      : '';
+    return `${icon}<span>${esc(card.clan)}</span>`;
+  }
+
+  function priceHtml(card) {
+    if (card.prixMarket == null) return '<span class="price price-none">Non coté</span>';
+    const title = `${formatInt(card.prixMarket)} Clintz`;
+    return `<span class="price" title="${esc(title)}">${esc(formatClintz(card.prixMarket))} <small>Clintz</small></span>`;
+  }
+
+  function statsHtml(card) {
+    return `<div class="stats-cell">
+      <span class="stat" title="Puissance">PUI <b>${esc(card.puissance)}</b></span>
+      <span class="stat" title="Dégâts">DÉG <b>${esc(card.degats)}</b></span>
+    </div>`;
+  }
+
+  function abilitiesHtml(card) {
+    return `<div class="abilities">
+      <div class="ability">${esc(card.pouvoir || '—')}</div>
+      <div class="bonus"><span class="bonus-tag">Bonus</span>${esc(card.bonus || '—')}</div>
+    </div>`;
+  }
+
+  function renderRows(cards, maxMap) {
+    return cards.map((card) => {
+      const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
+      return `<tr>
+        <td data-label="Carte">
+          <div class="card-cell">
+            <div class="thumb${safeUrl(card.image) ? '' : ' thumb-empty'}">${mediaHtml(card)}</div>
+            <div class="clan-cell">${clanHtml(card)}</div>
+          </div>
+        </td>
+        <td data-label="Personnage">
+          <div class="name-cell">
+            <span class="char-name">${esc(card.nom)}</span>
+            ${starsHtml(card, maxLevel)}
+          </div>
+        </td>
+        <td data-label="PUI / DÉG">${statsHtml(card)}</td>
+        <td data-label="Prix">${priceHtml(card)}</td>
+        <td data-label="Quantité">${qtyHtml(card.quantite)}</td>
+        <td data-label="Tournoi">${badgeHtml(TOURNEY, card.statutTournoi)}</td>
+        <td data-label="EFC">${badgeHtml(EFC, card.statutEfc)}</td>
+        <td data-label="Pouvoir &amp; Bonus">${abilitiesHtml(card)}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  function renderGrid(cards, maxMap) {
+    return cards.map((card) => {
+      const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
+      return `<article class="tile${card.quantite <= 0 ? ' tile-missing' : ''}">
+        <div class="tile-media${safeUrl(card.image) ? '' : ' thumb-empty'}">
+          ${mediaHtml(card)}
+          ${qtyHtml(card.quantite)}
+        </div>
+        <div class="tile-body">
+          <div class="name-cell">
+            <span class="char-name">${esc(card.nom)}</span>
+            ${starsHtml(card, maxLevel)}
+          </div>
+          <div class="tile-meta">
+            <span class="clan-cell">${clanHtml(card)}</span>
+            ${priceHtml(card)}
+          </div>
+          ${statsHtml(card)}
+          ${abilitiesHtml(card)}
+          <div class="tile-badges">
+            ${badgeHtml(TOURNEY, card.statutTournoi)}
+            ${badgeHtml(EFC, card.statutEfc)}
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  function renderKpis() {
+    const total = state.cards.length;
+    const owned = state.cards.filter((card) => card.quantite >= 1).length;
+    const copies = state.cards.reduce((sum, card) => sum + card.quantite, 0);
+    const pct = total ? (owned / total) * 100 : 0;
+    const value = state.cards.reduce((sum, card) => sum + (card.prixMarket || 0) * card.quantite, 0);
+
+    els.kpiTotal.textContent = formatInt(total);
+    els.kpiCompletion.textContent = formatPct(pct);
+    els.kpiCompletionSub.textContent = `${formatInt(owned)} / ${formatInt(total)} cartes possédées`;
+    els.kpiProgress.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    els.kpiValue.innerHTML = `${esc(formatClintz(value))} <small>Clintz</small>`;
+    els.kpiValueSub.textContent = `${formatInt(value)} Clintz · ${plural(copies, 'exemplaire possédé', 'exemplaires possédés')}`;
+  }
+
+  function render() {
+    if (!els) return;
+    renderKpis();
+
+    const cards = getFilteredCards();
+    const maxMap = maxLevelsMap();
+    const total = state.cards.length;
+
+    els.resultCount.textContent = total
+      ? `${plural(cards.length, 'carte affichée', 'cartes affichées')} sur ${formatInt(total)}`
+      : '';
+    els.viewTableBtn.setAttribute('aria-pressed', String(state.view === 'table'));
+    els.viewGridBtn.setAttribute('aria-pressed', String(state.view === 'grid'));
+
+    if (!total) {
+      els.tableView.hidden = true;
+      els.gridView.hidden = true;
+      els.cardsBody.innerHTML = '';
+      els.gridView.innerHTML = '';
+      els.emptyTitle.textContent = 'Aucune carte enregistrée';
+      els.emptyText.textContent = "Importez un fichier HTML en mode « Catalogue maître » pour créer le catalogue, ou ouvrez une sauvegarde collection.json.";
+      els.emptyState.hidden = false;
+      return;
+    }
+
+    if (!cards.length) {
+      els.tableView.hidden = true;
+      els.gridView.hidden = true;
+      els.cardsBody.innerHTML = '';
+      els.gridView.innerHTML = '';
+      els.emptyTitle.textContent = 'Aucun résultat';
+      els.emptyText.textContent = 'Aucune carte ne correspond aux filtres sélectionnés.';
+      els.emptyState.hidden = false;
+      return;
+    }
+
+    els.emptyState.hidden = true;
+    if (state.view === 'grid') {
+      els.tableView.hidden = true;
+      els.gridView.hidden = false;
+      els.gridView.innerHTML = renderGrid(cards, maxMap);
+    } else {
+      els.gridView.hidden = true;
+      els.tableView.hidden = false;
+      els.cardsBody.innerHTML = renderRows(cards, maxMap);
+    }
+  }
+
+  function setView(view) {
+    state.view = view === 'grid' ? 'grid' : 'table';
+    try {
+      window.localStorage.setItem(VIEW_KEY, state.view);
+    } catch (_) {
+      /* ignoré */
+    }
+    render();
+  }
+
+  /* ---------- Import de fichiers HTML ---------- */
+
+  function addPendingFiles(files) {
+    const incoming = Array.from(files || []);
+    incoming.forEach((file) => {
+      const duplicate = state.pendingFiles.some((p) => p.name === file.name && p.size === file.size && p.lastModified === file.lastModified);
+      if (!duplicate) state.pendingFiles.push(file);
+    });
+    renderPendingFiles();
+  }
+
+  function renderPendingFiles() {
+    if (!els || !els.pending) return;
+    if (!state.pendingFiles.length) {
+      els.pending.hidden = true;
+      els.pending.innerHTML = '';
+      return;
+    }
+    els.pending.hidden = false;
+    els.pending.innerHTML = state.pendingFiles.map((file, index) => `
+      <span class="file-chip">
+        <span>${esc(file.name)}</span>
+        <button type="button" data-remove="${index}" aria-label="Retirer ${esc(file.name)}" title="Retirer">×</button>
+      </span>`).join('');
+  }
+
+  function renderReport(report) {
+    const totals = report.totals;
+    const items = report.files.map((file) => {
+      const parts = [`${formatInt(file.total)} ${file.total > 1 ? 'cartes lues' : 'carte lue'}`];
+      if (file.ignorees) parts.push(plural(file.ignorees, 'ignorée', 'ignorées'));
+      if (file.creees) parts.push(plural(file.creees, 'créée', 'créées'));
+      if (file.misesAJour) parts.push(plural(file.misesAJour, 'mise à jour', 'mises à jour'));
+      if (report.mode === 'inventaire' && file.quantitesModifiees) {
+        parts.push(plural(file.quantitesModifiees, 'quantité modifiée', 'quantités modifiées'));
+      }
+      return `<li><strong>${esc(file.name)}</strong> : ${esc(parts.join(' · '))}</li>`;
+    }).join('');
+
+    const chips = [];
+    chips.push(`<span class="report-chip chip-created">${plural(totals.creees, 'nouvelle carte créée', 'nouvelles cartes créées')}</span>`);
+    chips.push(`<span class="report-chip chip-updated">${plural(totals.misesAJour, 'carte mise à jour', 'cartes mises à jour')}</span>`);
+    if (report.mode === 'inventaire') {
+      const copies = totals.exemplairesAjoutes
+        ? ` (+${formatInt(totals.exemplairesAjoutes)} ${totals.exemplairesAjoutes > 1 ? 'exemplaires' : 'exemplaire'})`
+        : '';
+      chips.push(`<span class="report-chip chip-added">${plural(totals.cartesAjoutees, 'carte ajoutée à la collection', 'cartes ajoutées à la collection')}${copies}</span>`);
+    }
+
+    const errors = report.errors.length
+      ? `<ul class="report-errors" role="alert">${report.errors.map((message) => `<li>${esc(message)}</li>`).join('')}</ul>`
+      : '';
+
+    els.report.innerHTML = `
+      <h3>Rapport d'importation — ${report.mode === 'master' ? 'Catalogue maître' : 'Collection du joueur'}</h3>
+      ${items ? `<ul class="report-files">${items}</ul>` : ''}
+      ${report.files.length ? `<div class="report-summary">${chips.join('')}</div>` : ''}
+      ${errors}`;
+    els.report.hidden = false;
+  }
+
+  async function runImport() {
+    if (!state.pendingFiles.length) {
+      toast('Sélectionnez au moins un fichier HTML à importer.', 'error');
+      return;
+    }
+
+    const files = state.pendingFiles.slice();
+    const mode = state.mode;
+    const strategy = state.inventoryStrategy;
+
+    els.importBtn.disabled = true;
+    els.importBtn.textContent = 'Analyse en cours…';
+
+    const report = {
+      mode,
+      strategy,
+      files: [],
+      errors: [],
+      totals: {
+        lues: 0,
+        creees: 0,
+        misesAJour: 0,
+        quantitesModifiees: 0,
+        cartesAjoutees: 0,
+        exemplairesAjoutes: 0,
+      },
+    };
+    let changed = false;
+
+    try {
+      for (const file of files) {
+        let html;
+        try {
+          html = await file.text();
+        } catch (_) {
+          report.errors.push(`« ${file.name} » : lecture impossible.`);
+          continue;
+        }
+
+        let parsed;
+        try {
+          parsed = parseHtmlCards(html);
+        } catch (_) {
+          parsed = { cards: [], total: 0, ignored: 0 };
+        }
+
+        if (!parsed.total) {
+          report.errors.push(`« ${file.name} » : Aucune carte détectée dans le fichier HTML.`);
+          continue;
+        }
+
+        const result = applyImport(mode, strategy, parsed.cards);
+        report.files.push({ name: file.name, total: parsed.total, ignorees: parsed.ignored, ...result });
+        Object.keys(report.totals).forEach((key) => {
+          report.totals[key] += result[key] || 0;
+        });
+        if (result.creees + result.misesAJour > 0) changed = true;
+      }
+    } finally {
+      els.importBtn.disabled = false;
+      els.importBtn.textContent = 'Analyser et importer';
+    }
+
+    state.pendingFiles = [];
+    renderPendingFiles();
+
+    if (changed) {
+      sortCards();
+      refreshClanOptions();
+      setDirty(true);
+      render();
+    }
+
+    renderReport(report);
+
+    const totals = report.totals;
+    if (report.files.length && !report.errors.length) {
+      const summary = mode === 'master'
+        ? `${plural(totals.misesAJour, 'carte mise à jour', 'cartes mises à jour')}, ${plural(totals.creees, 'nouvelle carte créée', 'nouvelles cartes créées')}`
+        : `${plural(totals.cartesAjoutees, 'carte ajoutée à la collection', 'cartes ajoutées à la collection')}, ${plural(totals.creees, 'nouvelle carte créée', 'nouvelles cartes créées')}`;
+      toast(`Import terminé : ${summary}.`, 'success', 5000);
+    } else if (report.files.length && report.errors.length) {
+      toast('Import partiel : certains fichiers ont été rejetés.', 'error', 5000);
+    } else {
+      toast('Aucune carte importée. Vérifiez les fichiers HTML.', 'error', 5000);
+    }
+  }
+
+  /* ---------- Liaison des évènements ---------- */
+
+  function bindEvents() {
+    // Mode d'injection
+    document.querySelectorAll('input[name="import-mode"]').forEach((input) => {
+      input.addEventListener('change', () => {
+        if (!input.checked) return;
+        state.mode = input.value;
+        els.inventoryOptions.hidden = state.mode !== 'inventaire';
+      });
+    });
+    document.querySelectorAll('input[name="inventory-strategy"]').forEach((input) => {
+      input.addEventListener('change', () => {
+        if (input.checked) state.inventoryStrategy = input.value;
+      });
+    });
+
+    // Fichiers HTML : le clic est géré nativement par le <label for="html-input">.
+    // Ici on ajoute le clavier et le glisser-déposer.
+    els.dropzone.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        els.htmlInput.click();
+      }
+    });
+    els.htmlInput.addEventListener('change', () => {
+      addPendingFiles(els.htmlInput.files);
+      els.htmlInput.value = '';
+    });
+    ['dragenter', 'dragover'].forEach((name) => {
+      els.dropzone.addEventListener(name, (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        els.dropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'dragend'].forEach((name) => {
+      els.dropzone.addEventListener(name, (event) => {
+        event.preventDefault();
+        els.dropzone.classList.remove('is-dragover');
+      });
+    });
+    els.dropzone.addEventListener('drop', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      els.dropzone.classList.remove('is-dragover');
+      if (event.dataTransfer && event.dataTransfer.files) addPendingFiles(event.dataTransfer.files);
+    });
+    ['dragover', 'drop'].forEach((name) => {
+      window.addEventListener(name, (event) => event.preventDefault());
+    });
+    els.pending.addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-remove]');
+      if (!btn) return;
+      const index = Number(btn.dataset.remove);
+      if (Number.isInteger(index)) {
+        state.pendingFiles.splice(index, 1);
+        renderPendingFiles();
+      }
+    });
+    els.importBtn.addEventListener('click', runImport);
+
+    // Sauvegarde
+    els.saveBtn.addEventListener('click', saveCollection);
+    // Le clic sur le <label for="backup-input"> est géré nativement par le navigateur.
+    els.openBackupBtn.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        els.backupInput.click();
+      }
+    });
+    els.backupInput.addEventListener('change', openBackup);
+    els.reloadBtn.addEventListener('click', () => reloadFromServer(false));
+
+    // Filtres simples
+    els.searchInput.addEventListener('input', () => {
+      state.filters.search = els.searchInput.value;
+      render();
+    });
+    els.collectionFilter.addEventListener('change', () => {
+      state.filters.collection = els.collectionFilter.value;
+      render();
+    });
+    els.tourneyFilter.addEventListener('change', () => {
+      state.filters.tourney = els.tourneyFilter.value;
+      render();
+    });
+    els.efcFilter.addEventListener('change', () => {
+      state.filters.efc = els.efcFilter.value;
+      render();
+    });
+    els.resetFiltersBtn.addEventListener('click', resetFilters);
+
+    // Multiselect des clans
+    els.clanBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const willOpen = els.clanPanel.hidden;
+      els.clanPanel.hidden = !willOpen;
+      els.clanBtn.setAttribute('aria-expanded', String(willOpen));
+    });
+    els.clanPanel.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const actionBtn = event.target.closest('button[data-action]');
+      if (!actionBtn) return;
+      const checkAll = actionBtn.dataset.action === 'all';
+      els.clanOptions.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        cb.checked = checkAll;
+        if (checkAll) state.filters.clans.add(cb.value);
+        else state.filters.clans.delete(cb.value);
+      });
+      updateClanLabel();
+      render();
+    });
+    els.clanOptions.addEventListener('change', (event) => {
+      const cb = event.target.closest('input[type="checkbox"]');
+      if (!cb) return;
+      if (cb.checked) state.filters.clans.add(cb.value);
+      else state.filters.clans.delete(cb.value);
+      updateClanLabel();
+      render();
+    });
+    document.addEventListener('click', closeClanPanel);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeClanPanel();
+    });
+
+    // Filtre niveaux
+    els.levelChips.addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-level]');
+      if (!btn) return;
+      const level = Number(btn.dataset.level);
+      if (state.filters.levels.has(level)) state.filters.levels.delete(level);
+      else state.filters.levels.add(level);
+      btn.setAttribute('aria-pressed', String(state.filters.levels.has(level)));
+      render();
+    });
+
+    // Changement de vue
+    els.viewTableBtn.addEventListener('click', () => setView('table'));
+    els.viewGridBtn.addEventListener('click', () => setView('grid'));
+
+    // Images distantes indisponibles
+    [els.cardsBody, els.gridView].forEach((container) => {
+      container.addEventListener('error', (event) => {
+        if (event.target && event.target.tagName === 'IMG') event.target.classList.add('img-error');
+      }, true);
+    });
+
+    // Aide de sauvegarde selon les capacités du navigateur
+    els.saveHint.textContent = typeof window.showSaveFilePicker === 'function'
+      ? "« Enregistrer » écrit directement dans le fichier collection.json que vous choisissez. Les modifications sont aussi conservées dans ce navigateur."
+      : "Votre navigateur ne permet pas d'écrire un fichier local : « Enregistrer » télécharge collection.json, à replacer dans le projet. Les modifications sont aussi conservées dans ce navigateur.";
+  }
+
+  /* ---------- Démarrage ---------- */
+
+  async function initData() {
+    const local = readLocal();
+    if (local) {
+      setCards(local.cards);
+      state.dirty = !!local.dirty;
+      updateStatus();
+    } else {
+      await reloadFromServer(true);
+    }
+    refreshClanOptions();
+    render();
+  }
+
+  function init() {
+    els = {
+      status: $('save-status'),
+      statusText: $('save-status-text'),
+      kpiTotal: $('kpi-total'),
+      kpiCompletion: $('kpi-completion'),
+      kpiCompletionSub: $('kpi-completion-sub'),
+      kpiProgress: $('kpi-progress-bar'),
+      kpiValue: $('kpi-value'),
+      kpiValueSub: $('kpi-value-sub'),
+      dropzone: $('dropzone'),
+      htmlInput: $('html-input'),
+      pending: $('pending-files'),
+      importBtn: $('import-btn'),
+      report: $('import-report'),
+      inventoryOptions: $('inventory-options'),
+      saveBtn: $('save-btn'),
+      openBackupBtn: $('open-backup-btn'),
+      reloadBtn: $('reload-btn'),
+      backupInput: $('backup-input'),
+      saveHint: $('save-hint'),
+      searchInput: $('search-input'),
+      clanFilter: $('clan-filter'),
+      clanBtn: $('clan-btn'),
+      clanBtnLabel: $('clan-btn-label'),
+      clanPanel: $('clan-panel'),
+      clanOptions: $('clan-options'),
+      levelChips: $('level-chips'),
+      collectionFilter: $('collection-filter'),
+      tourneyFilter: $('tourney-filter'),
+      efcFilter: $('efc-filter'),
+      resetFiltersBtn: $('reset-filters-btn'),
+      resultCount: $('result-count'),
+      viewTableBtn: $('view-table-btn'),
+      viewGridBtn: $('view-grid-btn'),
+      tableView: $('table-view'),
+      gridView: $('grid-view'),
+      cardsBody: $('cards-body'),
+      emptyState: $('empty-state'),
+      emptyTitle: $('empty-title'),
+      emptyText: $('empty-text'),
+      toast: $('toast'),
+    };
+
+    try {
+      state.view = window.localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'table';
+    } catch (_) {
+      state.view = 'table';
+    }
+
+    bindEvents();
+    render();
+    initData();
+  }
+
+  init();
+})();

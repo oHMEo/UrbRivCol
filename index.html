@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Catalogue maître et gestion de collection de cartes Urban Rivals à partir de fichiers HTML exportés.">
+  <title>Urban Rivals — Gestion de collection</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d8bff'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='15' font-weight='700' text-anchor='middle' fill='white'%3EUR%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">UR</div>
+        <div class="brand-text">
+          <h1>Urban Rivals <span>Collection</span></h1>
+          <p>Catalogue maître et inventaire personnel</p>
+        </div>
+      </div>
+      <div class="save-status" id="save-status" data-state="clean" title="État de la sauvegarde">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-text" id="save-status-text">Chargement…</span>
+      </div>
+    </header>
+
+    <section class="kpis" aria-label="Indicateurs de la collection">
+      <article class="kpi">
+        <span class="kpi-label">Cartes uniques en base</span>
+        <strong class="kpi-value" id="kpi-total">0</strong>
+        <span class="kpi-sub">Catalogue maître</span>
+      </article>
+      <article class="kpi">
+        <span class="kpi-label">Complétion de la collection</span>
+        <strong class="kpi-value" id="kpi-completion">0 %</strong>
+        <div class="progress" aria-hidden="true"><span id="kpi-progress-bar"></span></div>
+        <span class="kpi-sub" id="kpi-completion-sub">0 / 0 cartes possédées</span>
+      </article>
+      <article class="kpi">
+        <span class="kpi-label">Valeur totale estimée</span>
+        <strong class="kpi-value" id="kpi-value">0</strong>
+        <span class="kpi-sub" id="kpi-value-sub">0 Clintz</span>
+      </article>
+    </section>
+
+    <div class="top-grid">
+      <section class="panel import-panel" aria-labelledby="import-title">
+        <div class="panel-head">
+          <h2 id="import-title">Importer des fichiers HTML</h2>
+          <p>Fichiers exportés de la plateforme Urban Rivals (structure <code>.ur-card-container</code>).</p>
+        </div>
+
+        <fieldset class="mode-group">
+          <legend>Mode d'injection</legend>
+          <label class="mode-option">
+            <input type="radio" name="import-mode" value="master" checked>
+            <span class="mode-content">
+              <span class="mode-title">Catalogue maître <em>Upsert</em></span>
+              <span class="mode-desc">Crée les nouvelles cartes et actualise prix, pouvoir, bonus et restrictions. Les quantités possédées ne changent pas.</span>
+            </span>
+          </label>
+          <label class="mode-option">
+            <input type="radio" name="import-mode" value="inventaire">
+            <span class="mode-content">
+              <span class="mode-title">Collection du joueur <em>Inventaire</em></span>
+              <span class="mode-desc">Met à jour les quantités possédées. Une carte absente du catalogue y est créée automatiquement.</span>
+            </span>
+          </label>
+        </fieldset>
+
+        <fieldset class="strategy-group" id="inventory-options" hidden>
+          <legend>Quantités de l'inventaire</legend>
+          <label class="radio-inline">
+            <input type="radio" name="inventory-strategy" value="set" checked>
+            <span>Définir les quantités <span class="radio-hint">(valeur absolue du fichier)</span></span>
+          </label>
+          <label class="radio-inline">
+            <input type="radio" name="inventory-strategy" value="add">
+            <span>Ajouter les quantités <span class="radio-hint">(incrémenter l'existant)</span></span>
+          </label>
+        </fieldset>
+
+        <input type="file" id="html-input" class="visually-hidden" accept=".html,.htm,text/html" multiple tabindex="-1">
+        <label class="dropzone" id="dropzone" for="html-input" tabindex="0" aria-label="Choisir ou déposer des fichiers HTML">
+          <span class="dropzone-icon" aria-hidden="true">⇪</span>
+          <span class="dropzone-line"><strong>Déposez vos fichiers HTML ici</strong> ou cliquez pour les choisir</span>
+          <span class="dropzone-hint">Un ou plusieurs fichiers · format .html</span>
+        </label>
+        <div class="pending" id="pending-files" hidden></div>
+
+        <button type="button" class="btn btn-primary btn-block" id="import-btn">Analyser et importer</button>
+
+        <div class="report" id="import-report" hidden aria-live="polite"></div>
+      </section>
+
+      <section class="panel save-panel" aria-labelledby="save-title">
+        <div class="panel-head">
+          <h2 id="save-title">Sauvegarde</h2>
+          <p>La collection est conservée dans <code>collection.json</code>.</p>
+        </div>
+        <div class="save-actions">
+          <button type="button" class="btn btn-primary" id="save-btn">Enregistrer dans collection.json</button>
+          <label class="btn" id="open-backup-btn" for="backup-input" tabindex="0">Ouvrir une sauvegarde .json</label>
+          <button type="button" class="btn" id="reload-btn">Recharger collection.json</button>
+        </div>
+        <input type="file" id="backup-input" class="visually-hidden" accept=".json,application/json" tabindex="-1">
+        <p class="hint" id="save-hint"></p>
+      </section>
+    </div>
+
+    <section class="panel filters-panel" aria-labelledby="filters-title">
+      <div class="panel-head panel-head-row">
+        <h2 id="filters-title">Filtres</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="reset-filters-btn">Réinitialiser les filtres</button>
+      </div>
+      <div class="filters-grid">
+        <div class="field field-search">
+          <label for="search-input">Recherche</label>
+          <input type="search" id="search-input" placeholder="Nom du personnage…" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <span class="field-label" id="clan-label">Clan</span>
+          <div class="multiselect" id="clan-filter">
+            <button type="button" class="ms-button" id="clan-btn" aria-haspopup="true" aria-expanded="false" aria-labelledby="clan-label clan-btn-label">
+              <span id="clan-btn-label">Tous les clans</span>
+              <span class="ms-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="ms-panel" id="clan-panel" hidden>
+              <div class="ms-actions">
+                <button type="button" class="link-btn" data-action="all">Tout sélectionner</button>
+                <button type="button" class="link-btn" data-action="none">Tout effacer</button>
+              </div>
+              <div class="ms-options" id="clan-options"></div>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label" id="level-label">Niveau</span>
+          <div class="chips" id="level-chips" role="group" aria-labelledby="level-label">
+            <button type="button" class="chip-toggle" data-level="1" aria-pressed="false" aria-label="Niveau 1" title="Niveau 1"><span class="chip-star" aria-hidden="true">★</span>1</button>
+            <button type="button" class="chip-toggle" data-level="2" aria-pressed="false" aria-label="Niveau 2" title="Niveau 2"><span class="chip-star" aria-hidden="true">★</span>2</button>
+            <button type="button" class="chip-toggle" data-level="3" aria-pressed="false" aria-label="Niveau 3" title="Niveau 3"><span class="chip-star" aria-hidden="true">★</span>3</button>
+            <button type="button" class="chip-toggle" data-level="4" aria-pressed="false" aria-label="Niveau 4" title="Niveau 4"><span class="chip-star" aria-hidden="true">★</span>4</button>
+            <button type="button" class="chip-toggle" data-level="5" aria-pressed="false" aria-label="Niveau 5" title="Niveau 5"><span class="chip-star" aria-hidden="true">★</span>5</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="collection-filter">Collection</label>
+          <select id="collection-filter">
+            <option value="all">Toutes</option>
+            <option value="owned">Possédées (≥ 1)</option>
+            <option value="missing">Manquantes (= 0)</option>
+            <option value="dupe">En double (≥ 2)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tourney-filter">Restriction Tournoi</label>
+          <select id="tourney-filter">
+            <option value="all">Tous les statuts</option>
+            <option value="autorisee">Autorisées</option>
+            <option value="bannie">Bannies</option>
+            <option value="interdite_max">Interdites niveau max</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="efc-filter">Restriction EFC</label>
+          <select id="efc-filter">
+            <option value="all">Tous les statuts</option>
+            <option value="autorisee">Autorisées</option>
+            <option value="bannie_staff">Bannies staff</option>
+            <option value="bannie_vote">Bannies vote</option>
+            <option value="interdite_max">Interdites niveau max</option>
+            <option value="bonus_reduit">Bonus réduit</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel cards-panel" aria-labelledby="cards-title">
+      <div class="cards-head">
+        <h2 id="cards-title">Cartes</h2>
+        <span class="result-count" id="result-count"></span>
+        <div class="view-toggle" role="group" aria-label="Mode d'affichage">
+          <button type="button" class="view-btn" id="view-table-btn" aria-pressed="true">Tableau</button>
+          <button type="button" class="view-btn" id="view-grid-btn" aria-pressed="false">Grille</button>
+        </div>
+      </div>
+
+      <div class="table-wrap" id="table-view">
+        <table class="cards-table">
+          <thead>
+            <tr>
+              <th scope="col">Carte</th>
+              <th scope="col">Personnage</th>
+              <th scope="col">PUI / DÉG</th>
+              <th scope="col">Prix marché</th>
+              <th scope="col">Quantité</th>
+              <th scope="col">Tournoi</th>
+              <th scope="col">EFC</th>
+              <th scope="col">Pouvoir &amp; Bonus</th>
+            </tr>
+          </thead>
+          <tbody id="cards-body"></tbody>
+        </table>
+      </div>
+      <div class="grid-wrap" id="grid-view" hidden></div>
+
+      <div class="empty-state" id="empty-state" hidden>
+        <div class="empty-icon" aria-hidden="true">🃏</div>
+        <h3 id="empty-title">Aucune carte</h3>
+        <p id="empty-text">Importez un fichier HTML en mode « Catalogue maître » pour commencer.</p>
+      </div>
+    </section>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
