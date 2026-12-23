@@ -1060,8 +1060,7 @@ fieldset {
   display: block;
 }
 
-.thumb.thumb-empty span,
-.tile-media.thumb-empty span {
+.thumb.thumb-empty span {
   font-size: 11px;
   font-weight: 800;
   color: var(--faint);
@@ -1225,44 +1224,48 @@ fieldset {
   border-color: rgba(96, 165, 250, 0.32);
 }
 
+/* Pouvoir et bonus : même présentation (étiquette + texte). */
+
 .abilities {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   max-width: 360px;
 }
 
-.ability {
-  font-size: 12.5px;
-  line-height: 1.35;
-  color: var(--text);
+.ability-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
 }
 
-.bonus {
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--muted);
-}
-
-.bonus-tag {
+.ability-tag {
+  flex: none;
   display: inline-block;
-  margin-right: 5px;
   padding: 0 5px;
   border-radius: 4px;
   background: rgba(109, 139, 255, 0.16);
   color: #a9bbff;
   font-size: 9.5px;
   font-weight: 700;
+  line-height: 1.5;
   text-transform: uppercase;
   letter-spacing: 0.5px;
-  vertical-align: 1px;
+}
+
+.ability-text {
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
 }
 
 /* ---------- Vue grille ---------- */
 
 .grid-wrap {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 12px;
   max-height: 72vh;
   overflow: auto;
   padding: 2px;
@@ -1271,79 +1274,71 @@ fieldset {
 .tile {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  gap: 12px;
+  padding: 14px;
   border-radius: 14px;
   border: 1px solid var(--border-soft);
   background: linear-gradient(180deg, #1a2338, #131a2b);
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: border-color 0.15s ease;
 }
 
 .tile:hover {
   border-color: #3a4869;
-  transform: translateY(-1px);
 }
 
-.tile-media {
-  position: relative;
-  height: 124px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-bottom: 1px solid var(--border-soft);
-  background: radial-gradient(circle at 50% 28%, #2c3a64, #131a2b 72%);
+.tile-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
 }
 
-.tile-media img {
-  width: 100%;
-  height: 100%;
-  padding: 6px;
-  object-fit: contain;
-  display: block;
+.tile-head .thumb {
+  width: 64px;
+  height: 84px;
 }
 
-.tile-missing .tile-media img {
+.tile-missing .thumb img {
   filter: grayscale(1) brightness(0.72);
   opacity: 0.7;
 }
 
-.tile-media .qty {
-  position: absolute;
-  top: 8px;
-  left: 8px;
-  backdrop-filter: blur(4px);
-}
-
-.tile-body {
+.tile-fields {
   display: grid;
-  gap: 8px;
-  padding: 12px 14px 14px;
+  gap: 9px;
+  margin: 0;
 }
 
-.tile-body .name-cell {
-  flex-direction: row;
+.tile-field {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
+  gap: 10px;
 }
 
-.tile-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
+.tile-field dt {
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--faint);
 }
 
-.tile-body .abilities {
+.tile-field dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.tile-field:last-child {
+  align-items: start;
+}
+
+.tile-field:last-child dt {
+  padding-top: 3px;
+}
+
+.tile-field .abilities {
   max-width: none;
-}
-
-.tile-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 2px;
 }
 
 /* ---------- État vide ---------- */
@@ -1423,76 +1418,13 @@ fieldset {
   }
 }
 
+/* Le tableau reste un vrai tableau sur petit écran : défilement horizontal. */
 @media (max-width: 960px) {
   .table-wrap {
     max-height: none;
-    border: 0;
-    border-radius: 0;
-    overflow: visible;
-  }
-
-  .cards-table {
-    min-width: 0;
-  }
-
-  .cards-table thead {
-    display: none;
-  }
-
-  .cards-table,
-  .cards-table tbody,
-  .cards-table tr,
-  .cards-table td {
-    display: block;
-    width: 100%;
-  }
-
-  .cards-table tbody {
-    display: grid;
-    gap: 10px;
-  }
-
-  .cards-table tbody tr {
-    display: grid;
-    gap: 9px;
-    padding: 13px 14px;
-    border-radius: 12px;
-    border: 1px solid var(--border-soft);
-    background: rgba(255, 255, 255, 0.02);
-  }
-
-  .cards-table tbody tr:hover {
-    background: rgba(109, 139, 255, 0.065);
-  }
-
-  .cards-table tbody td {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0;
-    border: 0;
-  }
-
-  .cards-table tbody td::before {
-    content: attr(data-label);
-    flex: 0 0 96px;
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    color: var(--faint);
-  }
-
-  .cards-table tbody td[data-label="Carte"]::before {
-    display: none;
-  }
-
-  .cards-table tbody td[data-label="Pouvoir & Bonus"] {
-    align-items: flex-start;
-  }
-
-  .abilities {
-    max-width: none;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
   }
 }
 
@@ -1540,13 +1472,13 @@ fieldset {
     row-gap: 8px;
   }
 
-  .cards-table tbody td::before {
-    flex-basis: 84px;
-  }
-
   .grid-wrap {
     grid-template-columns: minmax(0, 1fr);
     max-height: none;
+  }
+
+  .tile-field {
+    grid-template-columns: 88px minmax(0, 1fr);
   }
 
   .save-status {

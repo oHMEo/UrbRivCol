@@ -759,10 +759,24 @@
     </div>`;
   }
 
+  // Retire le mot de tête (« Pouvoir … », « Bonus … ») : l'étiquette le porte déjà.
+  function abilityText(text, word) {
+    const clean = String(text || '').trim();
+    if (!clean) return '—';
+    return clean.replace(new RegExp(`^${word}\\s+`, 'i'), '');
+  }
+
+  // Pouvoir et bonus ont la même présentation : une étiquette + le texte.
   function abilitiesHtml(card) {
     return `<div class="abilities">
-      <div class="ability">${esc(card.pouvoir || '—')}</div>
-      <div class="bonus"><span class="bonus-tag">Bonus</span>${esc(card.bonus || '—')}</div>
+      <div class="ability-line">
+        <span class="ability-tag">Pouvoir</span>
+        <span class="ability-text">${esc(abilityText(card.pouvoir, 'pouvoir'))}</span>
+      </div>
+      <div class="ability-line">
+        <span class="ability-tag">Bonus</span>
+        <span class="ability-text">${esc(abilityText(card.bonus, 'bonus'))}</span>
+      </div>
     </div>`;
   }
 
@@ -770,52 +784,50 @@
     return cards.map((card) => {
       const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
       return `<tr>
-        <td data-label="Carte">
+        <td>
           <div class="card-cell">
             <div class="thumb${safeUrl(card.image) ? '' : ' thumb-empty'}">${mediaHtml(card)}</div>
             <div class="clan-cell">${clanHtml(card)}</div>
           </div>
         </td>
-        <td data-label="Personnage">
+        <td>
           <div class="name-cell">
             <span class="char-name">${esc(card.nom)}</span>
             ${starsHtml(card, maxLevel)}
           </div>
         </td>
-        <td data-label="PUI / DÉG">${statsHtml(card)}</td>
-        <td data-label="Prix">${priceHtml(card)}</td>
-        <td data-label="Quantité">${qtyHtml(card.quantite)}</td>
-        <td data-label="Tournoi">${badgeHtml(TOURNEY, card.statutTournoi)}</td>
-        <td data-label="EFC">${badgeHtml(EFC, card.statutEfc)}</td>
-        <td data-label="Pouvoir &amp; Bonus">${abilitiesHtml(card)}</td>
+        <td>${statsHtml(card)}</td>
+        <td>${priceHtml(card)}</td>
+        <td>${qtyHtml(card.quantite)}</td>
+        <td>${badgeHtml(TOURNEY, card.statutTournoi)}</td>
+        <td>${badgeHtml(EFC, card.statutEfc)}</td>
+        <td>${abilitiesHtml(card)}</td>
       </tr>`;
     }).join('');
   }
 
+  function gridFieldHtml(label, valueHtml) {
+    return `<div class="tile-field"><dt>${label}</dt><dd>${valueHtml}</dd></div>`;
+  }
+
+  // Vue grille : une carte par tuile, avec le détail présenté en champs étiquetés.
   function renderGrid(cards, maxMap) {
     return cards.map((card) => {
       const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
       return `<article class="tile${card.quantite <= 0 ? ' tile-missing' : ''}">
-        <div class="tile-media${safeUrl(card.image) ? '' : ' thumb-empty'}">
-          ${mediaHtml(card)}
-          ${qtyHtml(card.quantite)}
+        <div class="tile-head">
+          <div class="thumb${safeUrl(card.image) ? '' : ' thumb-empty'}">${mediaHtml(card)}</div>
+          <span class="clan-cell">${clanHtml(card)}</span>
         </div>
-        <div class="tile-body">
-          <div class="name-cell">
-            <span class="char-name">${esc(card.nom)}</span>
-            ${starsHtml(card, maxLevel)}
-          </div>
-          <div class="tile-meta">
-            <span class="clan-cell">${clanHtml(card)}</span>
-            ${priceHtml(card)}
-          </div>
-          ${statsHtml(card)}
-          ${abilitiesHtml(card)}
-          <div class="tile-badges">
-            ${badgeHtml(TOURNEY, card.statutTournoi)}
-            ${badgeHtml(EFC, card.statutEfc)}
-          </div>
-        </div>
+        <dl class="tile-fields">
+          ${gridFieldHtml('Personnage', `<div class="name-cell"><span class="char-name">${esc(card.nom)}</span>${starsHtml(card, maxLevel)}</div>`)}
+          ${gridFieldHtml('PUI / DÉG', statsHtml(card))}
+          ${gridFieldHtml('Prix', priceHtml(card))}
+          ${gridFieldHtml('Quantité', qtyHtml(card.quantite))}
+          ${gridFieldHtml('Tournoi', badgeHtml(TOURNEY, card.statutTournoi))}
+          ${gridFieldHtml('EFC', badgeHtml(EFC, card.statutEfc))}
+          ${gridFieldHtml('Pouvoir &amp; Bonus', abilitiesHtml(card))}
+        </dl>
       </article>`;
     }).join('');
   }
