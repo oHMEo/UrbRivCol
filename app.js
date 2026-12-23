@@ -32,6 +32,19 @@
   };
 
   const EFC_RANK = { autorisee: 0, bonus_reduit: 1, interdite_max: 2, bannie_vote: 3, bannie_staff: 4 };
+  const TOURNEY_RANK = { autorisee: 0, interdite_max: 1, bannie: 2 };
+
+  // Champs de tri disponibles : tout champ de la base (valeurs textuelles, numériques ou statuts).
+  const SORT_FIELDS = {
+    clan: { type: 'text', get: (card) => card.clan },
+    nom: { type: 'text', numeric: true, get: (card) => card.nom },
+    niveau: { type: 'number', get: (card) => card.niveau },
+    puissance: { type: 'number', get: (card) => card.puissance },
+    degats: { type: 'number', get: (card) => card.degats },
+    prixMarket: { type: 'price', get: (card) => card.prixMarket },
+    statutTournoi: { type: 'rank', get: (card) => TOURNEY_RANK[card.statutTournoi] ?? 0 },
+    statutEfc: { type: 'rank', get: (card) => EFC_RANK[card.statutEfc] ?? 0 },
+  };
 
   // Curseurs à bornes : Niveau fixe 1–5 ; Puissance et Dégâts suivent les valeurs du catalogue.
   const RANGE_CONFIG = {
@@ -56,11 +69,16 @@
       collection: 'all',
       tourney: 'all',
       efc: 'all',
+      maxLevelOnly: false,
     },
     ranges: {
       niveau: { min: 1, max: 5 },
       puissance: { min: 1, max: 10 },
       degats: { min: 1, max: 10 },
+    },
+    sort: {
+      field: 'clan',
+      dir: 'asc',
     },
   };
 
@@ -372,14 +390,47 @@
     };
   }
 
+  function compareDefault(a, b) {
+    const clanCmp = a.clan.localeCompare(b.clan, 'fr', { sensitivity: 'base' });
+    if (clanCmp) return clanCmp;
+    const nameCmp = a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base', numeric: true });
+    if (nameCmp) return nameCmp;
+    return a.niveau - b.niveau;
+  }
+
   function sortCards() {
-    state.cards.sort((a, b) => {
-      const clanCmp = a.clan.localeCompare(b.clan, 'fr', { sensitivity: 'base' });
-      if (clanCmp) return clanCmp;
-      const nameCmp = a.nom.localeCompare(b.nom, 'fr', { sensitivity: 'base', numeric: true });
-      if (nameCmp) return nameCmp;
-      return a.niveau - b.niveau;
-    });
+    state.cards.sort(compareDefault);
+  }
+
+  function compareForSort(a, b, field, dir) {
+    const cfg = SORT_FIELDS[field];
+    if (!cfg) return compareDefault(a, b);
+    const sign = dir === 'desc' ? -1 : 1;
+    const va = cfg.get(a);
+    const vb = cfg.get(b);
+
+    if (cfg.type === 'price') {
+      // Les cartes non cotées restent en fin de liste, quel que soit l'ordre.
+      const na = va == null || !Number.isFinite(Number(va));
+      const nb = vb == null || !Number.isFinite(Number(vb));
+      if (na && nb) return compareDefault(a, b);
+      if (na) return 1;
+      if (nb) return -1;
+    }
+
+    let cmp = 0;
+    if (cfg.type === 'text') {
+      cmp = String(va ?? '').localeCompare(String(vb ?? ''), 'fr', { sensitivity: 'base', numeric: !!cfg.numeric });
+    } else {
+      cmp = Number(va) - Number(vb);
+    }
+    if (cmp) return sign * cmp;
+    return compareDefault(a, b);
+  }
+
+  function sortForDisplay(cards) {
+    const { field, dir } = state.sort;
+    return cards.slice().sort((a, b) => compareForSort(a, b, field, dir));
   }
 
   function setCards(list) {
@@ -527,8 +578,8 @@
     updateStatus();
   }
 
-  function downloadTextFile(filename, text) {
-    const blob = new Blob([text], { type: 'application/json' });
+  function downloadTextFile(filename, text, type = 'application/json') {
+    const blob = new Blob([text], { type });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -564,6 +615,46 @@
 
     downloadTextFile('collection.json', text);
     toast('collection.json téléchargé. Remplacez le collection.json du projet par ce fichier.', 'success', 5500);
+  }
+
+  function csvCell(value) {
+    const text = value == null ? '' : String(value);
+    return /[;"\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  }
+
+  // Exporte en CSV les cartes affichées (résultat de la recherche, des filtres et du tri).
+  function exportCsv() {
+    const cards = sortForDisplay(getFilteredCards());
+    if (!cards.length) {
+      toast('Aucune carte à exporter.', 'error');
+      return;
+    }
+
+    const headers = [
+      'Clan', 'Nom', 'Niveau', 'Puissance', 'Dégâts', 'Prix marché (Clintz)', 'Quantité',
+      'Pouvoir', 'Bonus', 'Statut Tournoi', 'Statut EFC',
+    ];
+    const lines = [headers.join(';')];
+    cards.forEach((card) => {
+      lines.push([
+        card.clan,
+        card.nom,
+        card.niveau,
+        card.puissance,
+        card.degats,
+        card.prixMarket == null ? '' : card.prixMarket,
+        card.quantite,
+        card.pouvoir,
+        card.bonus,
+        (TOURNEY[card.statutTournoi] || TOURNEY.autorisee).label,
+        (EFC[card.statutEfc] || EFC.autorisee).label,
+      ].map(csvCell).join(';'));
+    });
+
+    // BOM UTF-8 et point-virgule : ouverture directe dans Excel français.
+    const text = `\uFEFF${lines.join('\r\n')}\r\n`;
+    downloadTextFile('resultats-recherche.csv', text, 'text/csv;charset=utf-8');
+    toast(`${plural(cards.length, 'carte exportée', 'cartes exportées')} dans resultats-recherche.csv.`, 'success');
   }
 
   async function reloadFromServer(initial = false) {
@@ -759,11 +850,13 @@
     state.filters.collection = 'all';
     state.filters.tourney = 'all';
     state.filters.efc = 'all';
+    state.filters.maxLevelOnly = false;
 
     els.searchInput.value = '';
     els.collectionFilter.value = 'all';
     els.tourneyFilter.value = 'all';
     els.efcFilter.value = 'all';
+    els.maxLevelFilter.checked = false;
     resetRanges();
     els.clanOptions.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
     updateClanLabel();
@@ -776,6 +869,7 @@
     const search = loose(filters.search);
 
     const searchTokens = search ? search.split(' ').filter(Boolean) : [];
+    const maxMap = filters.maxLevelOnly ? maxLevelsMap() : null;
 
     return state.cards.filter((card) => {
       if (searchTokens.length) {
@@ -788,6 +882,10 @@
       if (filters.collection === 'dupe' && card.quantite < 2) return false;
       if (filters.tourney !== 'all' && card.statutTournoi !== filters.tourney) return false;
       if (filters.efc !== 'all' && card.statutEfc !== filters.efc) return false;
+      if (maxMap) {
+        const maxLevel = maxMap.get(characterKey(card)) || card.niveau;
+        if (card.niveau < maxLevel) return false;
+      }
       if (Number(card.niveau) < ranges.niveau.min || Number(card.niveau) > ranges.niveau.max) return false;
       if (Number(card.puissance) < ranges.puissance.min || Number(card.puissance) > ranges.puissance.max) return false;
       if (Number(card.degats) < ranges.degats.min || Number(card.degats) > ranges.degats.max) return false;
@@ -945,7 +1043,7 @@
     if (!els) return;
     renderKpis();
 
-    const cards = getFilteredCards();
+    const cards = sortForDisplay(getFilteredCards());
     const maxMap = maxLevelsMap();
     const total = state.cards.length;
 
@@ -1232,6 +1330,7 @@
     });
     els.backupInput.addEventListener('change', openBackup);
     els.reloadBtn.addEventListener('click', () => reloadFromServer(false));
+    els.exportCsvBtn.addEventListener('click', exportCsv);
 
     // Filtres simples
     els.searchInput.addEventListener('input', () => {
@@ -1250,7 +1349,21 @@
       state.filters.efc = els.efcFilter.value;
       render();
     });
+    els.maxLevelFilter.addEventListener('change', () => {
+      state.filters.maxLevelOnly = els.maxLevelFilter.checked;
+      render();
+    });
     els.resetFiltersBtn.addEventListener('click', resetFilters);
+
+    // Tri des cartes affichées
+    els.sortField.addEventListener('change', () => {
+      state.sort.field = SORT_FIELDS[els.sortField.value] ? els.sortField.value : 'clan';
+      render();
+    });
+    els.sortDir.addEventListener('change', () => {
+      state.sort.dir = els.sortDir.value === 'desc' ? 'desc' : 'asc';
+      render();
+    });
 
     // Curseurs à bornes (Niveau, Puissance, Dégâts) : un curseur pousse l'autre s'il le dépasse.
     Object.keys(RANGE_CONFIG).forEach((key) => {
@@ -1356,6 +1469,7 @@
       saveBtn: $('save-btn'),
       openBackupBtn: $('open-backup-btn'),
       reloadBtn: $('reload-btn'),
+      exportCsvBtn: $('export-csv-btn'),
       backupInput: $('backup-input'),
       saveHint: $('save-hint'),
       searchInput: $('search-input'),
@@ -1367,7 +1481,10 @@
       collectionFilter: $('collection-filter'),
       tourneyFilter: $('tourney-filter'),
       efcFilter: $('efc-filter'),
+      maxLevelFilter: $('max-level-filter'),
       resetFiltersBtn: $('reset-filters-btn'),
+      sortField: $('sort-field'),
+      sortDir: $('sort-dir'),
       resultCount: $('result-count'),
       viewTableBtn: $('view-table-btn'),
       viewGridBtn: $('view-grid-btn'),

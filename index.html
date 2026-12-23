@@ -119,6 +119,7 @@
             <button type="button" class="btn btn-primary" id="save-btn">Enregistrer dans collection.json</button>
             <label class="btn" id="open-backup-btn" for="backup-input" tabindex="0">Ouvrir une sauvegarde .json</label>
             <button type="button" class="btn" id="reload-btn">Recharger collection.json</button>
+            <button type="button" class="btn" id="export-csv-btn">Exporter les résultats en CSV</button>
           </div>
           <input type="file" id="backup-input" class="visually-hidden" accept=".json,application/json" tabindex="-1">
           <p class="hint" id="save-hint"></p>
@@ -190,6 +191,12 @@
             <option value="bonus_reduit">Bonus réduit</option>
           </select>
         </div>
+        <div class="field field-check">
+          <label class="check-option" for="max-level-filter">
+            <input type="checkbox" id="max-level-filter">
+            <span>Niveau max uniquement</span>
+          </label>
+        </div>
         <div class="ranges" role="group" aria-label="Bornes Niveau, Puissance et Dégâts">
           <div class="range-field" id="range-niveau">
             <span class="range-icon" title="Niveau" aria-hidden="true">⭐</span>
@@ -223,6 +230,44 @@
           </div>
         </div>
       </div>
+      </div>
+    </section>
+
+    <section class="panel sort-panel" aria-labelledby="sort-title">
+      <div class="panel-head">
+        <h2 id="sort-title" class="panel-heading">
+          <button type="button" class="panel-toggle" data-panel-toggle aria-expanded="false" aria-controls="sort-body">
+            <span class="panel-toggle-text">
+              <span class="panel-toggle-title">Tri</span>
+              <span class="panel-toggle-desc">Champ et ordre de tri des cartes affichées.</span>
+            </span>
+            <span class="panel-chevron" aria-hidden="true">▾</span>
+          </button>
+        </h2>
+      </div>
+      <div class="panel-body" id="sort-body" hidden>
+        <div class="sort-grid">
+          <div class="field">
+            <label for="sort-field">Champ de tri</label>
+            <select id="sort-field">
+              <option value="clan">Clan</option>
+              <option value="nom">Nom</option>
+              <option value="niveau">Niveau</option>
+              <option value="puissance">Puissance</option>
+              <option value="degats">Dégâts</option>
+              <option value="prixMarket">Prix marché</option>
+              <option value="statutTournoi">Autorisation Tournoi</option>
+              <option value="statutEfc">Autorisation EFC</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sort-dir">Ordre</label>
+            <select id="sort-dir">
+              <option value="asc">Croissant</option>
+              <option value="desc">Décroissant</option>
+            </select>
+          </div>
+        </div>
       </div>
     </section>
 
