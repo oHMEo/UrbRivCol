@@ -292,6 +292,16 @@ code {
   transition: width 0.35s ease;
 }
 
+.progress-char {
+  height: 4px;
+  margin-top: 4px;
+}
+
+.progress-char span {
+  background: linear-gradient(90deg, var(--accent-2), var(--accent));
+  opacity: 0.8;
+}
+
 /* ---------- Panneaux ---------- */
 
 .top-grid {

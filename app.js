@@ -1092,15 +1092,33 @@
 
   function renderKpis() {
     const total = state.cards.length;
-    const owned = state.cards.filter((card) => card.quantite >= 1).length;
-    const copies = state.cards.reduce((sum, card) => sum + card.quantite, 0);
+    let owned = 0;
+    let copies = 0;
+    let value = 0;
+    const allChars = new Set();
+    const ownedChars = new Set();
+    state.cards.forEach((card) => {
+      const key = characterKey(card);
+      allChars.add(key);
+      copies += card.quantite;
+      value += (card.prixMarket || 0) * card.quantite;
+      if (card.quantite >= 1) {
+        owned += 1;
+        ownedChars.add(key);
+      }
+    });
     const pct = total ? (owned / total) * 100 : 0;
-    const value = state.cards.reduce((sum, card) => sum + (card.prixMarket || 0) * card.quantite, 0);
+    // Personnages distincts : une carte possédée suffit, le niveau ne compte pas.
+    const totalChars = allChars.size;
+    const ownedCharCount = ownedChars.size;
+    const charPct = totalChars ? (ownedCharCount / totalChars) * 100 : 0;
 
     els.kpiTotal.textContent = formatInt(total);
     els.kpiCompletion.textContent = formatPct(pct);
     els.kpiCompletionSub.textContent = `${formatInt(owned)} / ${formatInt(total)} cartes possédées`;
     els.kpiProgress.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    els.kpiCharSub.textContent = `${formatInt(ownedCharCount)} / ${formatInt(totalChars)} personnages possédés · ${formatPct(charPct)}`;
+    els.kpiCharProgress.style.width = `${Math.max(0, Math.min(100, charPct))}%`;
     els.kpiValue.innerHTML = `${esc(formatClintz(value))} <small>Clintz</small>`;
     els.kpiValueSub.textContent = `${formatInt(value)} Clintz · ${plural(copies, 'exemplaire possédé', 'exemplaires possédés')}`;
   }
@@ -1560,6 +1578,8 @@
       kpiCompletion: $('kpi-completion'),
       kpiCompletionSub: $('kpi-completion-sub'),
       kpiProgress: $('kpi-progress-bar'),
+      kpiCharSub: $('kpi-char-sub'),
+      kpiCharProgress: $('kpi-char-progress-bar'),
       kpiValue: $('kpi-value'),
       kpiValueSub: $('kpi-value-sub'),
       dropzone: $('dropzone'),

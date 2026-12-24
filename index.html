@@ -6,7 +6,7 @@
   <meta name="description" content="Catalogue maître et gestion de collection de cartes Urban Rivals à partir de fichiers HTML exportés.">
   <title>Urban Rivals — Gestion de collection</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d8bff'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='15' font-weight='700' text-anchor='middle' fill='white'%3EUR%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
   <div class="app">
@@ -35,6 +35,8 @@
         <strong class="kpi-value" id="kpi-completion">0 %</strong>
         <div class="progress" aria-hidden="true"><span id="kpi-progress-bar"></span></div>
         <span class="kpi-sub" id="kpi-completion-sub">0 / 0 cartes possédées</span>
+        <div class="progress progress-char" aria-hidden="true"><span id="kpi-char-progress-bar"></span></div>
+        <span class="kpi-sub" id="kpi-char-sub">0 / 0 personnages possédés · 0 %</span>
       </article>
       <article class="kpi">
         <span class="kpi-label">Valeur totale estimée</span>
@@ -310,6 +312,6 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
