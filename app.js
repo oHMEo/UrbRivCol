@@ -13,6 +13,9 @@
 
   const STORAGE_KEY = 'ur-collection-v1';
   const VIEW_KEY = 'ur-view-mode';
+  const EXTENSION_PAYLOAD_KEY = 'ur-extension-import-payload';
+  const EXTENSION_RESULT_KEY = 'ur-extension-import-result';
+  const EXTENSION_LAST_KEY = 'ur-extension-last-import';
 
   const VALID_TOURNEY = ['autorisee', 'bannie', 'interdite_max'];
   const VALID_EFC = ['autorisee', 'bannie_staff', 'bannie_vote', 'interdite_max', 'bonus_reduit'];
@@ -718,6 +721,178 @@
     setDirty(true);
     render();
     toast('Toutes les quantités possédées ont été remises à zéro.', 'success');
+  }
+
+  /* ---------- Import depuis l'extension Firefox ---------- */
+
+  function extensionQuantityMap() {
+    const map = new Map();
+    state.cards.forEach((card) => map.set(cardKey(card.clan, card.nom, card.niveau), card.quantite));
+    return map;
+  }
+
+  function readLastExtensionImport() {
+    try {
+      const raw = window.localStorage.getItem(EXTENSION_LAST_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      return data && data.id && data.result ? data : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function publishExtensionResult(result) {
+    try {
+      window.localStorage.setItem(EXTENSION_RESULT_KEY, JSON.stringify(result));
+    } catch (_) {
+      /* le pont de l'extension relit aussi l'évènement */
+    }
+    window.dispatchEvent(new Event('ur-extension-import-done'));
+  }
+
+  /**
+   * Applique les cartes envoyées par l'extension.
+   * - catalogue : upsert des caractéristiques, quantités inchangées.
+   * - ajouter   : ajoute les quantités lues aux quantités possédées.
+   * - remplacer : remet toutes les quantités à zéro, puis applique les quantités lues.
+   */
+  function applyExtensionPayload(payload) {
+    const mode = payload.mode;
+    if (!['catalogue', 'ajouter', 'remplacer'].includes(mode)) {
+      throw new Error('mode d\'import inconnu');
+    }
+
+    const unique = new Map();
+    payload.cards.forEach((raw) => {
+      const card = normalizeCard(raw);
+      if (card) unique.set(cardKey(card.clan, card.nom, card.niveau), card);
+    });
+    const cards = Array.from(unique.values());
+    if (!cards.length) throw new Error('aucune carte lisible');
+
+    const before = extensionQuantityMap();
+    const beforeKeys = new Set(before.keys());
+    let creees = 0;
+    let misesAJour = 0;
+    let quantitesModifiees = 0;
+    let cartesAjoutees = 0;
+    let cartesRetirees = 0;
+    let exemplairesAjoutes = 0;
+
+    if (mode === 'catalogue') {
+      const result = applyImport('master', 'set', cards);
+      creees = result.creees;
+      misesAJour = result.misesAJour;
+    } else {
+      if (mode === 'remplacer') {
+        state.cards.forEach((card) => { card.quantite = 0; });
+      }
+      applyImport('inventaire', mode === 'ajouter' ? 'add' : 'set', cards);
+      state.cards.forEach((card) => {
+        if (!beforeKeys.has(cardKey(card.clan, card.nom, card.niveau))) creees += 1;
+      });
+      const after = extensionQuantityMap();
+      const keys = new Set([...before.keys(), ...after.keys()]);
+      keys.forEach((key) => {
+        const b = before.get(key) || 0;
+        const a = after.get(key) || 0;
+        if (a === b) return;
+        quantitesModifiees += 1;
+        if (a > b) {
+          if (b === 0) cartesAjoutees += 1;
+          exemplairesAjoutes += a - b;
+        } else if (a === 0) {
+          cartesRetirees += 1;
+        }
+      });
+    }
+
+    sortCards();
+    refreshClanOptions();
+    const changed = mode === 'catalogue'
+      ? creees + misesAJour > 0
+      : quantitesModifiees > 0 || creees > 0;
+    if (changed) setDirty(true);
+    render();
+
+    const lues = plural(cards.length, 'carte lue', 'cartes lues');
+    let message;
+    if (mode === 'catalogue') {
+      message = `Extension : ${lues}. Catalogue : ${plural(creees, 'carte créée', 'cartes créées')}, ${plural(misesAJour, 'carte mise à jour', 'cartes mises à jour')}.`;
+    } else if (mode === 'ajouter') {
+      message = quantitesModifiees
+        ? `Extension : ${lues}. Collection possédée : ${plural(cartesAjoutees, 'carte ajoutée', 'cartes ajoutées')} (+${formatInt(exemplairesAjoutes)} ${exemplairesAjoutes > 1 ? 'exemplaires' : 'exemplaire'}), ${plural(quantitesModifiees, 'quantité modifiée', 'quantités modifiées')}.`
+        : `Extension : ${lues}. Aucune quantité possédée modifiée.`;
+    } else {
+      const ownedAfter = state.cards.filter((card) => card.quantite > 0).length;
+      message = `Extension : ${lues}. Collection possédée remplacée : ${plural(ownedAfter, 'carte possédée', 'cartes possédées')}, ${plural(cartesAjoutees, 'carte ajoutée', 'cartes ajoutées')}, ${plural(cartesRetirees, 'carte retirée', 'cartes retirées')}.`;
+    }
+    toast(message, changed ? 'success' : 'info', 9000);
+
+    return {
+      id: payload.id,
+      ok: true,
+      mode,
+      message,
+      stats: {
+        lues: cards.length,
+        creees,
+        misesAJour,
+        quantitesModifiees,
+        cartesAjoutees,
+        cartesRetirees,
+        exemplairesAjoutes,
+      },
+    };
+  }
+
+  function handleExtensionImport() {
+    let raw = null;
+    try {
+      raw = window.localStorage.getItem(EXTENSION_PAYLOAD_KEY);
+      window.localStorage.removeItem(EXTENSION_PAYLOAD_KEY);
+    } catch (_) {
+      /* stockage local indisponible */
+    }
+    if (!raw) return;
+
+    let payload = null;
+    try {
+      payload = JSON.parse(raw);
+    } catch (_) {
+      publishExtensionResult({ id: null, ok: false, message: "Données de l'extension illisibles.", stats: null });
+      return;
+    }
+
+    const id = payload && typeof payload.id === 'string' ? payload.id : null;
+    if (!id || !Array.isArray(payload.cards)) {
+      publishExtensionResult({ id, ok: false, message: "Données de l'extension incomplètes.", stats: null });
+      return;
+    }
+
+    const previous = readLastExtensionImport();
+    if (previous && previous.id === id) {
+      publishExtensionResult(previous.result);
+      return;
+    }
+
+    try {
+      const result = applyExtensionPayload(payload);
+      try {
+        window.localStorage.setItem(EXTENSION_LAST_KEY, JSON.stringify({ id, result }));
+      } catch (_) {
+        /* l'idempotence reste assurée pour la session en cours */
+      }
+      publishExtensionResult(result);
+    } catch (error) {
+      publishExtensionResult({
+        id,
+        ok: false,
+        message: `Import de l'extension impossible : ${error.message}`,
+        stats: null,
+      });
+    }
   }
 
   async function reloadFromServer(initial = false) {
@@ -1644,7 +1819,12 @@
 
     bindEvents();
     render();
-    initData();
+    window.addEventListener('ur-extension-import-ready', handleExtensionImport);
+    const markExtensionReady = () => {
+      document.documentElement.dataset.urbExtensionReady = '1';
+      window.dispatchEvent(new Event('ur-extension-ready'));
+    };
+    initData().then(markExtensionReady, markExtensionReady);
   }
 
   init();

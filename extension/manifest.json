@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "UrbRivCol Collector",
+  "version": "0.1.0",
+  "description": "Envoie les cartes de la page collection Urban Rivals vers l'application UrbRivCol.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "urbrivcol-collector@ohmeo.github.io",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://www.urban-rivals.com/*",
+    "https://ohmeo.github.io/UrbRivCol/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.urban-rivals.com/collection/*"
+      ],
+      "js": [
+        "content-site.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://ohmeo.github.io/UrbRivCol/*"
+      ],
+      "js": [
+        "content-app.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
