@@ -6,7 +6,7 @@
   <meta name="description" content="Catalogue maître et gestion de collection de cartes Urban Rivals à partir de fichiers HTML exportés.">
   <title>Urban Rivals — Gestion de collection</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d8bff'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='15' font-weight='700' text-anchor='middle' fill='white'%3EUR%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
   <div class="app">
@@ -122,6 +122,7 @@
             <label class="btn" id="open-backup-btn" for="backup-input" tabindex="0">Ouvrir une sauvegarde .json</label>
             <button type="button" class="btn" id="reload-btn">Recharger collection.json</button>
             <button type="button" class="btn" id="export-csv-btn">Exporter les résultats en CSV</button>
+            <button type="button" class="btn" id="reset-qty-btn">Remettre toutes les quantités à zéro</button>
           </div>
           <input type="file" id="backup-input" class="visually-hidden" accept=".json,application/json" tabindex="-1">
           <p class="hint" id="save-hint"></p>
@@ -312,6 +313,6 @@
   </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

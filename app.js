@@ -706,6 +706,20 @@
     toast(`${plural(cards.length, 'carte exportée', 'cartes exportées')} dans resultats-recherche.csv.`, 'success');
   }
 
+  function resetQuantities() {
+    const owned = state.cards.filter((card) => card.quantite > 0).length;
+    if (!owned) {
+      toast('Aucune quantité possédée à remettre à zéro.', 'info');
+      return;
+    }
+    const question = `Remettre à zéro les quantités de ${plural(owned, 'carte possédée', 'cartes possédées')} ?`;
+    if (!window.confirm(question)) return;
+    state.cards.forEach((card) => { card.quantite = 0; });
+    setDirty(true);
+    render();
+    toast('Toutes les quantités possédées ont été remises à zéro.', 'success');
+  }
+
   async function reloadFromServer(initial = false) {
     try {
       const response = await window.fetch('collection.json', { cache: 'no-store' });
@@ -1450,6 +1464,7 @@
     els.backupInput.addEventListener('change', openBackup);
     els.reloadBtn.addEventListener('click', () => reloadFromServer(false));
     els.exportCsvBtn.addEventListener('click', exportCsv);
+    els.resetQtyBtn.addEventListener('click', resetQuantities);
     if (els.showMoreBtn) els.showMoreBtn.addEventListener('click', showMoreCards);
 
     // Filtres simples
@@ -1592,6 +1607,7 @@
       openBackupBtn: $('open-backup-btn'),
       reloadBtn: $('reload-btn'),
       exportCsvBtn: $('export-csv-btn'),
+      resetQtyBtn: $('reset-qty-btn'),
       showMoreBtn: $('show-more-btn'),
       backupInput: $('backup-input'),
       saveHint: $('save-hint'),
