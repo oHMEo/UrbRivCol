@@ -1,6 +1,6 @@
 /* ==========================================================================
    Urban Rivals — Gestion de collection
-   - Lecture des fichiers HTML exportés (structure .ur-card-container)
+   - Lecture des fichiers HTML exportés : mode Cartes (.ur-card-container) et mode PRO (tableau)
    - Mode 1 : catalogue maître (upsert sur la clé Clan + Nom + Niveau)
    - Mode 2 : collection du joueur (mise à jour des quantités possédées)
    - Sauvegarde dans collection.json (+ copie locale dans le navigateur)
@@ -258,6 +258,27 @@
   }
 
   /**
+   * Calcule les statuts Tournoi et EFC depuis les icônes de restriction.
+   */
+  function banStatusFromImages(images) {
+    let statutTournoi = 'autorisee';
+    let statutEfc = 'autorisee';
+    Array.from(images || []).forEach((img) => {
+      const src = String(img.getAttribute('src') || '');
+      const alt = String(img.getAttribute('alt') || '').toLowerCase();
+      const file = (src.split('?')[0].split('#')[0].split('/').pop() || '').toLowerCase();
+
+      const tourneyHit = classifyTourney(file, alt);
+      if (tourneyHit === 'bannie') statutTournoi = 'bannie';
+      else if (tourneyHit === 'interdite_max' && statutTournoi !== 'bannie') statutTournoi = 'interdite_max';
+
+      const efcHit = classifyEfc(file, alt);
+      if (efcHit && EFC_RANK[efcHit] > EFC_RANK[statutEfc]) statutEfc = efcHit;
+    });
+    return { statutTournoi, statutEfc };
+  }
+
+  /**
    * Extrait une carte depuis un nœud <li class="ur-card-container">.
    * Retourne null si la carte est inexploitable (clan ou nom absent).
    */
@@ -318,20 +339,7 @@
     }
 
     // Restrictions de compétition
-    let statutTournoi = 'autorisee';
-    let statutEfc = 'autorisee';
-    root.querySelectorAll('.card-bans img').forEach((img) => {
-      const src = String(img.getAttribute('src') || '');
-      const alt = String(img.getAttribute('alt') || '').toLowerCase();
-      const file = (src.split('?')[0].split('#')[0].split('/').pop() || '').toLowerCase();
-
-      const tourneyHit = classifyTourney(file, alt);
-      if (tourneyHit === 'bannie') statutTournoi = 'bannie';
-      else if (tourneyHit === 'interdite_max' && statutTournoi !== 'bannie') statutTournoi = 'interdite_max';
-
-      const efcHit = classifyEfc(file, alt);
-      if (efcHit && EFC_RANK[efcHit] > EFC_RANK[statutEfc]) statutEfc = efcHit;
-    });
+    const { statutTournoi, statutEfc } = banStatusFromImages(root.querySelectorAll('.card-bans img'));
 
     const picture = root.querySelector('img.card-picture');
 
@@ -353,26 +361,167 @@
   }
 
   /**
+   * Associe chaque colonne utile du tableau PRO à son index.
+   * Les en-têtes data-sortby donnent l'index ; l'ordre par défaut sert de repli.
+   */
+  function proColumns(table) {
+    const cols = {};
+    if (table) {
+      Array.from(table.querySelectorAll('thead th')).forEach((th, index) => {
+        const sorter = th.querySelector('[data-sortby]');
+        if (sorter) cols[sorter.getAttribute('data-sortby')] = index;
+      });
+    }
+    const defaults = {
+      quantity: 1, clan_name: 2, rarity: 3, name: 4, level: 5, state: 6,
+      power: 7, damage: 8, ability: 9, bonus: 10, activeBoosterItems: 11,
+      tourney_ban: 12, efc_ban: 13,
+    };
+    Object.keys(defaults).forEach((key) => {
+      if (!Number.isInteger(cols[key])) cols[key] = defaults[key];
+    });
+    return cols;
+  }
+
+  function proCell(row, cols, key) {
+    const index = cols[key];
+    return Number.isInteger(index) && row.cells && row.cells[index] ? row.cells[index] : null;
+  }
+
+  /**
+   * Extrait une carte depuis une ligne du tableau « PRO ».
+   * Retourne null si la ligne est inexploitable (clan ou nom absent).
+   */
+  function parseProRow(row, cols) {
+    const clanCell = proCell(row, cols, 'clan_name');
+    const clanImg = clanCell ? clanCell.querySelector('img') : null;
+    const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
+    const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
+    const clan = clanAlt || clanFromUrl(imageClan);
+    if (!clan) return null;
+
+    const nameCell = proCell(row, cols, 'name');
+    const nameLink = nameCell ? (nameCell.querySelector('a.text-character') || nameCell.querySelector('a[data-character-id]')) : null;
+    let nom = textOf(nameLink) || textOf(nameCell);
+    if (!nom && nameCell) {
+      const nameImg = nameCell.querySelector('img[alt]');
+      nom = nameImg ? String(nameImg.getAttribute('alt') || '').replace(/\s+picture\s+hd\s*$/i, '').trim() : '';
+    }
+    if (!nom) return null;
+
+    // Niveau : étoiles jaunes, sinon attribut data-level, sinon étoiles affichées.
+    const levelCell = proCell(row, cols, 'level');
+    let niveau = 0;
+    if (levelCell) niveau = levelCell.querySelectorAll('i.fa-star.text-yellow').length;
+    if (!niveau && nameLink) {
+      const dataLevel = Number.parseInt(nameLink.getAttribute('data-character-level'), 10);
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau) {
+      const deckBtn = row.querySelector('[data-level]');
+      const dataLevel = deckBtn ? Number.parseInt(deckBtn.getAttribute('data-level'), 10) : NaN;
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau && levelCell) niveau = levelCell.querySelectorAll('i.fa-star').length;
+    niveau = Math.min(5, Math.max(1, niveau || 1));
+
+    // Quantité possédée (colonne Qté, par exemple « x1 »)
+    const qtyCell = proCell(row, cols, 'quantity');
+    let quantite = 0;
+    if (qtyCell) {
+      const digits = textOf(qtyCell).replace(/\D/g, '');
+      quantite = digits ? Number.parseInt(digits, 10) : 0;
+    }
+
+    const puissance = Number.parseInt(textOf(proCell(row, cols, 'power')), 10);
+    const degats = Number.parseInt(textOf(proCell(row, cols, 'damage')), 10);
+    const pouvoir = textOf(proCell(row, cols, 'ability'));
+    const bonus = textOf(proCell(row, cols, 'bonus'));
+
+    // Restrictions de compétition : colonnes TQ et EFC
+    const banImgs = [];
+    ['tourney_ban', 'efc_ban'].forEach((key) => {
+      const cell = proCell(row, cols, key);
+      if (cell) banImgs.push(...Array.from(cell.querySelectorAll('img')));
+    });
+    const { statutTournoi, statutEfc } = banStatusFromImages(banImgs);
+
+    return {
+      clan,
+      nom,
+      niveau,
+      prixMarket: null,
+      quantite,
+      puissance: Number.isFinite(puissance) ? puissance : 0,
+      degats: Number.isFinite(degats) ? degats : 0,
+      pouvoir,
+      bonus,
+      statutTournoi,
+      statutEfc,
+      image: null,
+      imageClan,
+    };
+  }
+
+  /**
+   * Trouve les lignes du tableau « PRO » (tableau de collection).
+   */
+  function findProRows(root) {
+    const collect = (selector) => {
+      const rows = [];
+      Array.from(root.querySelectorAll(selector)).forEach((table) => {
+        const cols = proColumns(table);
+        Array.from(table.querySelectorAll('tr')).forEach((row) => {
+          const isCardRow = row.classList.contains('accordion-header')
+            || row.querySelector('button.js-pro-add-deck, button[data-id][data-level]');
+          if (!isCardRow) return;
+          if (!row.querySelector('a.text-character, a[data-character-id]')) return;
+          rows.push({ row, cols });
+        });
+      });
+      return rows;
+    };
+    let rows = collect('table#accordion-pro, table.js-collection-list, table.accordion');
+    if (!rows.length) rows = collect('table');
+    return rows;
+  }
+
+  /**
    * Lit un document HTML et retourne les cartes détectées.
-   * Le sélecteur de référence est li.ur-card-container.
+   * Deux modes sont acceptés : li.ur-card-container (Cartes) et tableau PRO.
    */
   function parseHtmlCards(html) {
     const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    const cards = [];
+    let ignored = 0;
+
     let nodes = Array.from(doc.querySelectorAll('li.ur-card-container'));
     if (!nodes.length) nodes = Array.from(doc.querySelectorAll('.ur-card-container'));
 
-    const cards = [];
-    let ignored = 0;
-    nodes.forEach((node) => {
+    if (nodes.length) {
+      nodes.forEach((node) => {
+        try {
+          const card = parseCard(node);
+          if (card) cards.push(card);
+          else ignored += 1;
+        } catch (_) {
+          ignored += 1;
+        }
+      });
+      return { cards, total: nodes.length, ignored };
+    }
+
+    const rows = findProRows(doc);
+    rows.forEach(({ row, cols }) => {
       try {
-        const card = parseCard(node);
+        const card = parseProRow(row, cols);
         if (card) cards.push(card);
         else ignored += 1;
       } catch (_) {
         ignored += 1;
       }
     });
-    return { cards, total: nodes.length, ignored };
+    return { cards, total: rows.length, ignored };
   }
 
   /* ---------- Modèle de données ---------- */
@@ -521,7 +670,8 @@
 
       if (mode === 'master') {
         if (existing) {
-          existing.prixMarket = card.prixMarket;
+          // Le tableau PRO ne contient pas le prix du marché : on garde l'ancien prix.
+          if (card.prixMarket !== null && card.prixMarket !== undefined) existing.prixMarket = card.prixMarket;
           existing.puissance = card.puissance;
           existing.degats = card.degats;
           existing.pouvoir = card.pouvoir;

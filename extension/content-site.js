@@ -1,6 +1,6 @@
 /* ==========================================================================
    UrbRivCol Collector — page collection Urban Rivals
-   - Lit les cartes de la page (même structure que app.js : li.ur-card-container)
+   - Lit les cartes de la page (même structure que app.js : li.ur-card-container ou tableau PRO)
    - Affiche un panneau avec les trois actions d'envoi
    - Envoie les cartes à l'application par le script de fond
    ========================================================================== */
@@ -110,6 +110,27 @@
     return null;
   }
 
+  function banStatusFromImages(images) {
+    let statutTournoi = 'autorisee';
+    let statutEfc = 'autorisee';
+    Array.from(images || []).forEach((img) => {
+      const src = String(img.getAttribute('src') || '');
+      const alt = String(img.getAttribute('alt') || '').toLowerCase();
+      const file = (src.split('?')[0].split('#')[0].split('/').pop() || '').toLowerCase();
+
+      const tourneyHit = classifyTourney(file, alt);
+      if (tourneyHit === 'bannie') statutTournoi = 'bannie';
+      else if (tourneyHit === 'interdite_max' && statutTournoi !== 'bannie') statutTournoi = 'interdite_max';
+
+      const efcHit = classifyEfc(file, alt);
+      if (efcHit === 'bannie_staff') statutEfc = 'bannie_staff';
+      else if (efcHit === 'bannie_vote' && statutEfc !== 'bannie_staff') statutEfc = 'bannie_vote';
+      else if (efcHit === 'interdite_max' && !['bannie_staff', 'bannie_vote'].includes(statutEfc)) statutEfc = 'interdite_max';
+      else if (efcHit === 'bonus_reduit' && statutEfc === 'autorisee') statutEfc = 'bonus_reduit';
+    });
+    return { statutTournoi, statutEfc };
+  }
+
   function parseCard(node) {
     const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
     if (!root) return null;
@@ -162,23 +183,7 @@
       quantite = 0;
     }
 
-    let statutTournoi = 'autorisee';
-    let statutEfc = 'autorisee';
-    root.querySelectorAll('.card-bans img').forEach((img) => {
-      const src = String(img.getAttribute('src') || '');
-      const alt = String(img.getAttribute('alt') || '').toLowerCase();
-      const file = (src.split('?')[0].split('#')[0].split('/').pop() || '').toLowerCase();
-
-      const tourneyHit = classifyTourney(file, alt);
-      if (tourneyHit === 'bannie') statutTournoi = 'bannie';
-      else if (tourneyHit === 'interdite_max' && statutTournoi !== 'bannie') statutTournoi = 'interdite_max';
-
-      const efcHit = classifyEfc(file, alt);
-      if (efcHit === 'bannie_staff') statutEfc = 'bannie_staff';
-      else if (efcHit === 'bannie_vote' && statutEfc !== 'bannie_staff') statutEfc = 'bannie_vote';
-      else if (efcHit === 'interdite_max' && !['bannie_staff', 'bannie_vote'].includes(statutEfc)) statutEfc = 'interdite_max';
-      else if (efcHit === 'bonus_reduit' && statutEfc === 'autorisee') statutEfc = 'bonus_reduit';
-    });
+    const { statutTournoi, statutEfc } = banStatusFromImages(root.querySelectorAll('.card-bans img'));
 
     const picture = root.querySelector('img.card-picture');
 
@@ -199,14 +204,130 @@
     };
   }
 
+  function proColumns(table) {
+    const cols = {};
+    if (table) {
+      Array.from(table.querySelectorAll('thead th')).forEach((th, index) => {
+        const sorter = th.querySelector('[data-sortby]');
+        if (sorter) cols[sorter.getAttribute('data-sortby')] = index;
+      });
+    }
+    const defaults = {
+      quantity: 1, clan_name: 2, rarity: 3, name: 4, level: 5, state: 6,
+      power: 7, damage: 8, ability: 9, bonus: 10, activeBoosterItems: 11,
+      tourney_ban: 12, efc_ban: 13,
+    };
+    Object.keys(defaults).forEach((key) => {
+      if (!Number.isInteger(cols[key])) cols[key] = defaults[key];
+    });
+    return cols;
+  }
+
+  function proCell(row, cols, key) {
+    const index = cols[key];
+    return Number.isInteger(index) && row.cells && row.cells[index] ? row.cells[index] : null;
+  }
+
+  function parseProRow(row, cols) {
+    const clanCell = proCell(row, cols, 'clan_name');
+    const clanImg = clanCell ? clanCell.querySelector('img') : null;
+    const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
+    const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
+    const clan = clanAlt || clanFromUrl(imageClan);
+    if (!clan) return null;
+
+    const nameCell = proCell(row, cols, 'name');
+    const nameLink = nameCell ? (nameCell.querySelector('a.text-character') || nameCell.querySelector('a[data-character-id]')) : null;
+    let nom = textOf(nameLink) || textOf(nameCell);
+    if (!nom && nameCell) {
+      const nameImg = nameCell.querySelector('img[alt]');
+      nom = nameImg ? String(nameImg.getAttribute('alt') || '').replace(/\s+picture\s+hd\s*$/i, '').trim() : '';
+    }
+    if (!nom) return null;
+
+    const levelCell = proCell(row, cols, 'level');
+    let niveau = 0;
+    if (levelCell) niveau = levelCell.querySelectorAll('i.fa-star.text-yellow').length;
+    if (!niveau && nameLink) {
+      const dataLevel = Number.parseInt(nameLink.getAttribute('data-character-level'), 10);
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau) {
+      const deckBtn = row.querySelector('[data-level]');
+      const dataLevel = deckBtn ? Number.parseInt(deckBtn.getAttribute('data-level'), 10) : NaN;
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau && levelCell) niveau = levelCell.querySelectorAll('i.fa-star').length;
+    niveau = Math.min(5, Math.max(1, niveau || 1));
+
+    const qtyCell = proCell(row, cols, 'quantity');
+    let quantite = 0;
+    if (qtyCell) {
+      const digits = textOf(qtyCell).replace(/\D/g, '');
+      quantite = digits ? Number.parseInt(digits, 10) : 0;
+    }
+
+    const puissance = Number.parseInt(textOf(proCell(row, cols, 'power')), 10);
+    const degats = Number.parseInt(textOf(proCell(row, cols, 'damage')), 10);
+    const pouvoir = textOf(proCell(row, cols, 'ability'));
+    const bonus = textOf(proCell(row, cols, 'bonus'));
+
+    const banImgs = [];
+    ['tourney_ban', 'efc_ban'].forEach((key) => {
+      const cell = proCell(row, cols, key);
+      if (cell) banImgs.push(...Array.from(cell.querySelectorAll('img')));
+    });
+    const { statutTournoi, statutEfc } = banStatusFromImages(banImgs);
+
+    return {
+      clan,
+      nom,
+      niveau,
+      prixMarket: null,
+      quantite,
+      puissance: Number.isFinite(puissance) ? puissance : 0,
+      degats: Number.isFinite(degats) ? degats : 0,
+      pouvoir,
+      bonus,
+      statutTournoi,
+      statutEfc,
+      image: null,
+      imageClan,
+    };
+  }
+
+  function findProRows(root) {
+    const collect = (selector) => {
+      const rows = [];
+      Array.from(root.querySelectorAll(selector)).forEach((table) => {
+        const cols = proColumns(table);
+        Array.from(table.querySelectorAll('tr')).forEach((row) => {
+          const isCardRow = row.classList.contains('accordion-header')
+            || row.querySelector('button.js-pro-add-deck, button[data-id][data-level]');
+          if (!isCardRow) return;
+          if (!row.querySelector('a.text-character, a[data-character-id]')) return;
+          rows.push({ row, cols });
+        });
+      });
+      return rows;
+    };
+    let rows = collect('table#accordion-pro, table.js-collection-list, table.accordion');
+    if (!rows.length) rows = collect('table');
+    return rows;
+  }
+
   function cardKey(card) {
     return `${norm(card.clan)}|${norm(card.nom)}|${Number(card.niveau) || 0}`;
   }
 
   function readPageCards() {
-    const nodes = Array.from(document.querySelectorAll('li.ur-card-container'));
     const map = new Map();
+    let total = 0;
     let ignored = 0;
+
+    // Mode Cartes : li.ur-card-container
+    const nodes = Array.from(document.querySelectorAll('li.ur-card-container'));
+    total += nodes.length;
     nodes.forEach((node) => {
       try {
         const card = parseCard(node);
@@ -216,7 +337,21 @@
         ignored += 1;
       }
     });
-    return { cards: Array.from(map.values()), total: nodes.length, ignored };
+
+    // Mode PRO : tableau de collection
+    const rows = findProRows(document);
+    total += rows.length;
+    rows.forEach(({ row, cols }) => {
+      try {
+        const card = parseProRow(row, cols);
+        if (card) map.set(cardKey(card), card);
+        else ignored += 1;
+      } catch (_) {
+        ignored += 1;
+      }
+    });
+
+    return { cards: Array.from(map.values()), total, ignored };
   }
 
   /* ---------- Panneau ---------- */
