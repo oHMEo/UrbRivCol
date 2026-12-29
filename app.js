@@ -902,7 +902,7 @@
 
   /**
    * Applique les cartes envoyées par l'extension.
-   * - catalogue : upsert des caractéristiques, quantités inchangées.
+   * - catalogue : upsert des caractéristiques, quantités inchangées, prix du marché gardé si non lu.
    * - ajouter   : ajoute les quantités lues aux quantités possédées.
    * - remplacer : remet toutes les quantités à zéro, puis applique les quantités lues.
    */
@@ -919,6 +919,9 @@
     });
     const cards = Array.from(unique.values());
     if (!cards.length) throw new Error('aucune carte lisible');
+    const prixLus = mode === 'catalogue'
+      ? cards.filter((card) => card.prixMarket !== null && card.prixMarket !== undefined).length
+      : 0;
 
     const before = extensionQuantityMap();
     const beforeKeys = new Set(before.keys());
@@ -969,6 +972,7 @@
     let message;
     if (mode === 'catalogue') {
       message = `Extension : ${lues}. Catalogue : ${plural(creees, 'carte créée', 'cartes créées')}, ${plural(misesAJour, 'carte mise à jour', 'cartes mises à jour')}.`;
+      if (!prixLus) message += ' Prix du marché non mis à jour (aucun prix lu).';
     } else if (mode === 'ajouter') {
       message = quantitesModifiees
         ? `Extension : ${lues}. Collection possédée : ${plural(cartesAjoutees, 'carte ajoutée', 'cartes ajoutées')} (+${formatInt(exemplairesAjoutes)} ${exemplairesAjoutes > 1 ? 'exemplaires' : 'exemplaire'}), ${plural(quantitesModifiees, 'quantité modifiée', 'quantités modifiées')}.`
@@ -992,6 +996,7 @@
         cartesAjoutees,
         cartesRetirees,
         exemplairesAjoutes,
+        prixLus,
       },
     };
   }

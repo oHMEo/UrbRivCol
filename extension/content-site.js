@@ -2,8 +2,9 @@
    UrbRivCol Collector — page collection Urban Rivals
    - Lit les cartes de la page (li.ur-card-container ou tableau PRO)
    - En mode PRO, ouvre automatiquement toutes les lignes (autres variantes)
-   - Panneau avec deux actions : ajout de la page au catalogue, scan de toutes
-     les pages avec remplacement de la collection possédée
+   - Panneau avec trois actions : ajout de la page au catalogue, scan de toutes
+     les pages vers le catalogue, scan de toutes les pages avec remplacement
+     de la collection possédée
    - Envoie les cartes à l'application par le script de fond
    ========================================================================== */
 
@@ -22,6 +23,7 @@
   let readTimer = null;
   let ui = null;
   const triedHeaders = new WeakSet();
+  const PRO_PRICE_NOTE = 'Prix du marché non mis à jour (mode PRO).';
 
   /* ---------- Lecture des cartes (même logique que app.js) ---------- */
 
@@ -326,6 +328,10 @@
     return rows;
   }
 
+  function isProMode() {
+    return findProRows(document).length > 0;
+  }
+
   /* ---------- Mode PRO : ouverture de toutes les lignes ---------- */
 
   function proHeaders() {
@@ -583,9 +589,10 @@
           <p class="detail"></p>
           <div class="actions">
             <button type="button" class="action" data-action="catalogue">Ajouter la page affichée au catalogue</button>
+            <button type="button" class="action" data-action="scan-catalogue">Scanner toutes les pages et mettre à jour le catalogue</button>
             <button type="button" class="action danger" data-action="scan">Scanner toutes les pages et remplacer la collection possédée</button>
           </div>
-          <p class="hint">Le catalogue ne change pas les quantités possédées. Le scan remplace toutes les quantités possédées. Ensuite, enregistrez collection.json dans l'application.</p>
+          <p class="hint">Le catalogue ne change pas les quantités possédées. Le scan du catalogue ajoute les cartes lues et met à jour leurs informations. Le scan de la collection remplace toutes les quantités possédées. Ensuite, enregistrez collection.json dans l'application.</p>
           <p class="status" role="status" aria-live="polite"></p>
         </div>
       </div>`;
@@ -604,7 +611,9 @@
 
     shadow.querySelectorAll('button.action').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (btn.getAttribute('data-action') === 'scan') scanAndReplace();
+        const action = btn.getAttribute('data-action');
+        if (action === 'scan') scanAndReplace();
+        else if (action === 'scan-catalogue') scanAndUpdateCatalogue();
         else addPageToCatalogue();
       });
     });
@@ -635,6 +644,7 @@
     }
     const parts = [];
     if (readIgnored) parts.push(`${readIgnored} ignorée${readIgnored > 1 ? 's' : ''}`);
+    if (isProMode()) parts.push('mode PRO : les prix du marché ne sont pas mis à jour');
     if (isFilteredPage()) parts.push('page filtrée : le scan ne lit que les cartes affichées');
     ui.detail.textContent = parts.join(' · ');
     ui.buttons.forEach((btn) => { btn.disabled = busy || !pageCards.length; });
@@ -666,8 +676,13 @@
     return `urbrivcol-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
-  async function sendPayload(mode, cards) {
-    setStatus(mode === 'remplacer' ? `Envoi de ${cards.length} cartes vers UrbRivCol…` : 'Envoi vers UrbRivCol…', '');
+  function withNote(message, note) {
+    if (!note || /prix/i.test(message)) return message;
+    return `${message} ${note}`;
+  }
+
+  async function sendPayload(mode, cards, note = '') {
+    setStatus(`Envoi de ${cards.length} cartes vers UrbRivCol…`, '');
     const payload = {
       id: makeId(),
       mode,
@@ -681,9 +696,9 @@
       if (!response || !response.ok) {
         setStatus(response && response.message ? response.message : 'Envoi impossible.', 'error');
       } else if (response.applied) {
-        setStatus(response.message || "Cartes appliquées dans l'application.", 'ok');
+        setStatus(withNote(response.message || "Cartes appliquées dans l'application.", note), 'ok');
       } else {
-        setStatus(response.message || "Cartes envoyées à l'application.", 'ok');
+        setStatus(withNote(response.message || "Cartes envoyées à l'application.", note), 'ok');
       }
     } catch (error) {
       setStatus(`Envoi impossible : ${error.message}`, 'error');
@@ -692,6 +707,7 @@
 
   async function addPageToCatalogue() {
     if (busy) return;
+    const proMode = isProMode();
     const parsed = readCurrentPage();
     pageCards = parsed.cards;
     readTotal = parsed.total;
@@ -705,7 +721,32 @@
     busy = true;
     updatePanel();
     try {
-      await sendPayload('catalogue', pageCards);
+      await sendPayload('catalogue', pageCards, proMode ? PRO_PRICE_NOTE : '');
+    } finally {
+      busy = false;
+      refreshRead();
+    }
+  }
+
+  async function scanAndUpdateCatalogue() {
+    if (busy) return;
+    const proMode = isProMode();
+    busy = true;
+    updatePanel();
+
+    try {
+      const scan = await scanAllPages((current, total) => {
+        setStatus(`Lecture page ${current}/${total}…`, '');
+      });
+      const cards = scan.cards;
+      if (!cards.length) {
+        setStatus('Aucune carte détectée pendant le scan.', 'error');
+        return;
+      }
+
+      await sendPayload('catalogue', cards, proMode ? PRO_PRICE_NOTE : '');
+    } catch (error) {
+      setStatus(`Scan impossible : ${error.message}`, 'error');
     } finally {
       busy = false;
       refreshRead();
