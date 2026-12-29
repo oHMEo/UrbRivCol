@@ -1,7 +1,9 @@
 /* ==========================================================================
    UrbRivCol Collector — page collection Urban Rivals
-   - Lit les cartes de la page (même structure que app.js : li.ur-card-container ou tableau PRO)
-   - Affiche un panneau avec les trois actions d'envoi
+   - Lit les cartes de la page (li.ur-card-container ou tableau PRO)
+   - En mode PRO, ouvre automatiquement toutes les lignes (autres variantes)
+   - Panneau avec deux actions : ajout de la page au catalogue, scan de toutes
+     les pages avec remplacement de la collection possédée
    - Envoie les cartes à l'application par le script de fond
    ========================================================================== */
 
@@ -9,8 +11,8 @@
   'use strict';
 
   const api = globalThis.browser || globalThis.chrome;
-  const PANEL_ID = 'urbrivcol-extension-panel';
   const HOST_ID = 'urbrivcol-extension-host';
+  const FILTER_PARAMS = ['group', 'rarity', 'clan', 'id_clan', 'level', 'state', 'kind', 'artist', 'boosted', 'playable', 'q', 'page'];
 
   let pageCards = [];
   let readTotal = 0;
@@ -19,6 +21,7 @@
   let busy = false;
   let readTimer = null;
   let ui = null;
+  const triedHeaders = new WeakSet();
 
   /* ---------- Lecture des cartes (même logique que app.js) ---------- */
 
@@ -34,6 +37,10 @@
     if (typeof url !== 'string') return '';
     const value = url.trim();
     return /^https?:\/\//i.test(value) ? value : '';
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
   function parsePrice(raw) {
@@ -296,25 +303,155 @@
     };
   }
 
+  function proTables() {
+    const list = Array.from(document.querySelectorAll('table#accordion-pro, table.js-collection-list, table.accordion'));
+    if (list.length) return list;
+    return Array.from(document.querySelectorAll('table')).filter((table) => (
+      table.querySelector('tr.accordion-header, button.js-pro-add-deck')
+    ));
+  }
+
   function findProRows(root) {
-    const collect = (selector) => {
-      const rows = [];
-      Array.from(root.querySelectorAll(selector)).forEach((table) => {
-        const cols = proColumns(table);
-        Array.from(table.querySelectorAll('tr')).forEach((row) => {
-          const isCardRow = row.classList.contains('accordion-header')
-            || row.querySelector('button.js-pro-add-deck, button[data-id][data-level]');
-          if (!isCardRow) return;
-          if (!row.querySelector('a.text-character, a[data-character-id]')) return;
-          rows.push({ row, cols });
-        });
+    const rows = [];
+    const tables = root === document ? proTables() : Array.from(root.querySelectorAll('table'));
+    tables.forEach((table) => {
+      const cols = proColumns(table);
+      Array.from(table.querySelectorAll('tr')).forEach((row) => {
+        // Ligne de carte : en-tête de personnage ou ligne de variante.
+        if (!row.cells || row.cells.length < 8) return;
+        if (!row.querySelector('a.text-character, a[data-character-id]')) return;
+        rows.push({ row, cols });
       });
-      return rows;
-    };
-    let rows = collect('table#accordion-pro, table.js-collection-list, table.accordion');
-    if (!rows.length) rows = collect('table');
+    });
     return rows;
   }
+
+  /* ---------- Mode PRO : ouverture de toutes les lignes ---------- */
+
+  function proHeaders() {
+    const headers = [];
+    proTables().forEach((table) => {
+      Array.from(table.querySelectorAll('tr.accordion-header, tr[id^="accordion-pro-header-"]')).forEach((header) => {
+        if (!headers.includes(header)) headers.push(header);
+      });
+    });
+    return headers;
+  }
+
+  function headerBody(header) {
+    return header.closest('tbody') || header.parentElement;
+  }
+
+  /**
+   * Ouvre toutes les lignes du tableau PRO.
+   * Un clic sur un en-tête demande au site de construire les autres variantes.
+   * Le site ne garde qu'une ligne ouverte à la fois : on réaffiche ensuite
+   * toutes les lignes de variantes.
+   */
+  function ensureProRowsExpanded() {
+    const headers = proHeaders();
+    if (!headers.length) return;
+
+    headers.forEach((header) => {
+      const tbody = headerBody(header);
+      if (!tbody) return;
+      if (tbody.querySelector('tr.accordion-collapse')) return;
+      if (triedHeaders.has(header)) return;
+      triedHeaders.add(header);
+      header.click();
+    });
+
+    headers.forEach((header) => {
+      const tbody = headerBody(header);
+      if (!tbody) return;
+      const variants = Array.from(tbody.querySelectorAll('tr.accordion-collapse'));
+      if (!variants.length) return;
+      variants.forEach((row) => row.classList.add('show'));
+      header.classList.add('ur-pro-open');
+      const caret = header.querySelector('.fa-caret-up');
+      if (caret) caret.classList.add('fa-rotate-180');
+    });
+  }
+
+  /* ---------- Pagination ---------- */
+
+  function isFilteredPage() {
+    try {
+      const params = new URLSearchParams(location.search || '');
+      return FILTER_PARAMS.some((name) => params.has(name) && params.get(name) !== '');
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function paginationContainer() {
+    const pro = document.querySelector('.js-collectionpro-pagination-container');
+    const cardsView = document.querySelector('.js-cards-view');
+    const cardsPag = cardsView
+      ? Array.from(cardsView.querySelectorAll('.pagination')).find((el) => el.querySelector('[data-page]'))
+      : null;
+
+    // Choix selon le mode affiché : tableau PRO ou cartes.
+    if (findProRows(document).length > 0) {
+      if (pro && pro.querySelector('[data-page]')) return pro;
+      if (cardsPag) return cardsPag;
+    } else {
+      if (cardsPag) return cardsPag;
+      if (pro && pro.querySelector('[data-page]')) return pro;
+    }
+    return null;
+  }
+
+  function pageNumbers() {
+    const container = paginationContainer();
+    if (!container) return [];
+    const nums = new Set();
+    container.querySelectorAll('[data-page]').forEach((el) => {
+      const n = Number.parseInt(el.getAttribute('data-page'), 10);
+      if (Number.isFinite(n)) nums.add(n);
+    });
+    return Array.from(nums).sort((a, b) => a - b);
+  }
+
+  function currentPageNumber() {
+    const container = paginationContainer();
+    if (!container) return 0;
+    const select = container.querySelector('select');
+    if (select && select.selectedIndex >= 0) {
+      const option = select.options[select.selectedIndex];
+      const n = option ? Number.parseInt(option.getAttribute('data-page'), 10) : NaN;
+      if (Number.isFinite(n)) return n;
+    }
+    const active = container.querySelector('button.active[data-page], button.is-active[data-page], button.current[data-page], [aria-current="page"][data-page], li.active [data-page]');
+    if (active) {
+      const n = Number.parseInt(active.getAttribute('data-page'), 10);
+      if (Number.isFinite(n)) return n;
+    }
+    return 0;
+  }
+
+  function goToPage(target) {
+    const container = paginationContainer();
+    if (!container) return false;
+    const select = container.querySelector('select');
+    if (select) {
+      const option = Array.from(select.options).find((opt) => Number.parseInt(opt.getAttribute('data-page'), 10) === target);
+      if (option) {
+        select.value = option.value;
+        option.selected = true;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      }
+    }
+    const control = container.querySelector(`button[data-page="${target}"]`) || container.querySelector(`[data-page="${target}"]`);
+    if (control) {
+      control.click();
+      return true;
+    }
+    return false;
+  }
+
+  /* ---------- Lecture d'une page ---------- */
 
   function cardKey(card) {
     return `${norm(card.clan)}|${norm(card.nom)}|${Number(card.niveau) || 0}`;
@@ -338,7 +475,7 @@
       }
     });
 
-    // Mode PRO : tableau de collection
+    // Mode PRO : tableau de collection (en-têtes et variantes)
     const rows = findProRows(document);
     total += rows.length;
     rows.forEach(({ row, cols }) => {
@@ -352,6 +489,41 @@
     });
 
     return { cards: Array.from(map.values()), total, ignored };
+  }
+
+  function readCurrentPage() {
+    ensureProRowsExpanded();
+    return readPageCards();
+  }
+
+  async function scanAllPages(onProgress) {
+    const targets = pageNumbers();
+    const startPage = currentPageNumber();
+    const list = targets.length ? targets : [null];
+    const map = new Map();
+    let ignored = 0;
+    let pages = 0;
+
+    for (let i = 0; i < list.length; i += 1) {
+      const target = list[i];
+      if (target !== null) {
+        goToPage(target);
+        await sleep(80);
+      }
+      if (onProgress) onProgress(i + 1, list.length);
+      const parsed = readCurrentPage();
+      parsed.cards.forEach((card) => map.set(cardKey(card), card));
+      ignored += parsed.ignored;
+      pages += 1;
+      await sleep(10);
+    }
+
+    if (targets.length) {
+      goToPage(startPage);
+      await sleep(80);
+    }
+
+    return { cards: Array.from(map.values()), pages, ignored };
   }
 
   /* ---------- Panneau ---------- */
@@ -410,11 +582,10 @@
           <p class="summary">Lecture de la page…</p>
           <p class="detail"></p>
           <div class="actions">
-            <button type="button" class="action" data-mode="catalogue">Ajouter les cartes lues au catalogue</button>
-            <button type="button" class="action" data-mode="ajouter">Ajouter les cartes lues à la collection possédée</button>
-            <button type="button" class="action danger" data-mode="remplacer">Remplacer la collection possédée par les cartes lues</button>
+            <button type="button" class="action" data-action="catalogue">Ajouter la page affichée au catalogue</button>
+            <button type="button" class="action danger" data-action="scan">Scanner toutes les pages et remplacer la collection possédée</button>
           </div>
-          <p class="hint">L'envoi se fait vers l'application UrbRivCol. Ensuite, enregistrez collection.json dans l'application.</p>
+          <p class="hint">Le catalogue ne change pas les quantités possédées. Le scan remplace toutes les quantités possédées. Ensuite, enregistrez collection.json dans l'application.</p>
           <p class="status" role="status" aria-live="polite"></p>
         </div>
       </div>`;
@@ -432,7 +603,10 @@
     });
 
     shadow.querySelectorAll('button.action').forEach((btn) => {
-      btn.addEventListener('click', () => sendCards(btn.getAttribute('data-mode')));
+      btn.addEventListener('click', () => {
+        if (btn.getAttribute('data-action') === 'scan') scanAndReplace();
+        else addPageToCatalogue();
+      });
     });
 
     ui = {
@@ -461,23 +635,21 @@
     }
     const parts = [];
     if (readIgnored) parts.push(`${readIgnored} ignorée${readIgnored > 1 ? 's' : ''}`);
-    if (location && location.href) {
-      const hasFilter = /[?&](group|clan|id_clan|page)=/i.test(location.search || '');
-      if (hasFilter) parts.push('page filtrée : vérifiez qu\'elle contient toute la collection');
-    }
+    if (isFilteredPage()) parts.push('page filtrée : le scan ne lit que les cartes affichées');
     ui.detail.textContent = parts.join(' · ');
     ui.buttons.forEach((btn) => { btn.disabled = busy || !pageCards.length; });
   }
 
   function refreshRead() {
-    const parsed = readPageCards();
+    if (busy) return;
+    const parsed = readCurrentPage();
     pageCards = parsed.cards;
     readTotal = parsed.total;
     readIgnored = parsed.ignored;
     const signature = `${readTotal}|${readIgnored}|${pageCards.length}|${pageCards.filter((c) => c.quantite > 0).length}`;
     if (signature !== lastSignature) {
       lastSignature = signature;
-      if (!busy) setStatus('');
+      setStatus('');
     }
     updatePanel();
   }
@@ -494,28 +666,12 @@
     return `urbrivcol-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   }
 
-  async function sendCards(mode) {
-    if (busy) return;
-    if (!pageCards.length) {
-      setStatus('Aucune carte à envoyer.', 'error');
-      return;
-    }
-    const owned = pageCards.filter((card) => card.quantite > 0).length;
-
-    if (mode === 'remplacer') {
-      const question = `Remplacer toutes les quantités possédées par celles de ces ${pageCards.length} cartes lues ?\n\n`
-        + `Les cartes non lues seront remises à zéro. Cartes possédées lues : ${owned}.`;
-      if (!window.confirm(question)) return;
-    }
-
-    busy = true;
-    updatePanel();
-    setStatus('Envoi vers UrbRivCol…', '');
-
+  async function sendPayload(mode, cards) {
+    setStatus(mode === 'remplacer' ? `Envoi de ${cards.length} cartes vers UrbRivCol…` : 'Envoi vers UrbRivCol…', '');
     const payload = {
       id: makeId(),
       mode,
-      cards: pageCards,
+      cards,
       readAt: new Date().toISOString(),
       pageUrl: location.href,
     };
@@ -525,15 +681,73 @@
       if (!response || !response.ok) {
         setStatus(response && response.message ? response.message : 'Envoi impossible.', 'error');
       } else if (response.applied) {
-        setStatus(response.message || 'Cartes appliquées dans l\'application.', 'ok');
+        setStatus(response.message || "Cartes appliquées dans l'application.", 'ok');
       } else {
-        setStatus(response.message || 'Cartes envoyées à l\'application.', 'ok');
+        setStatus(response.message || "Cartes envoyées à l'application.", 'ok');
       }
     } catch (error) {
       setStatus(`Envoi impossible : ${error.message}`, 'error');
+    }
+  }
+
+  async function addPageToCatalogue() {
+    if (busy) return;
+    const parsed = readCurrentPage();
+    pageCards = parsed.cards;
+    readTotal = parsed.total;
+    readIgnored = parsed.ignored;
+    if (!pageCards.length) {
+      setStatus('Aucune carte à envoyer.', 'error');
+      updatePanel();
+      return;
+    }
+
+    busy = true;
+    updatePanel();
+    try {
+      await sendPayload('catalogue', pageCards);
     } finally {
       busy = false;
-      updatePanel();
+      refreshRead();
+    }
+  }
+
+  async function scanAndReplace() {
+    if (busy) return;
+    busy = true;
+    updatePanel();
+
+    try {
+      const scan = await scanAllPages((current, total) => {
+        setStatus(`Lecture page ${current}/${total}…`, '');
+      });
+      const cards = scan.cards;
+      if (!cards.length) {
+        setStatus('Aucune carte détectée pendant le scan.', 'error');
+        return;
+      }
+
+      const owned = cards.filter((card) => card.quantite > 0).length;
+      const lines = [
+        `Remplacer toute la collection possédée par les ${cards.length} cartes lues sur ${scan.pages} page${scan.pages > 1 ? 's' : ''} ?`,
+        '',
+        `Cartes possédées lues : ${owned}.`,
+        'Les cartes non lues seront remises à zéro.',
+      ];
+      if (isFilteredPage()) {
+        lines.push("Attention : un filtre de la page est actif. Les cartes hors du filtre seront remises à zéro.");
+      }
+      if (!window.confirm(lines.join('\n'))) {
+        setStatus('Scan annulé. Aucune donnée modifiée.', '');
+        return;
+      }
+
+      await sendPayload('remplacer', cards);
+    } catch (error) {
+      setStatus(`Scan impossible : ${error.message}`, 'error');
+    } finally {
+      busy = false;
+      refreshRead();
     }
   }
 

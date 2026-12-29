@@ -472,9 +472,8 @@
       Array.from(root.querySelectorAll(selector)).forEach((table) => {
         const cols = proColumns(table);
         Array.from(table.querySelectorAll('tr')).forEach((row) => {
-          const isCardRow = row.classList.contains('accordion-header')
-            || row.querySelector('button.js-pro-add-deck, button[data-id][data-level]');
-          if (!isCardRow) return;
+          // Ligne de carte : en-tête de personnage ou ligne de variante.
+          if (!row.cells || row.cells.length < 8) return;
           if (!row.querySelector('a.text-character, a[data-character-id]')) return;
           rows.push({ row, cols });
         });
