@@ -144,6 +144,8 @@
     const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
     if (!root) return null;
 
+    const state = String(root.getAttribute('data-state') || '').trim().toLowerCase();
+
     const clanImg = root.querySelector('img.card-clan');
     const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
     const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
@@ -163,8 +165,10 @@
     if (!niveau && starsBox) niveau = starsBox.querySelectorAll('i.fa-star').length;
     niveau = Math.min(5, Math.max(1, niveau || 1));
 
+    // Prix du marché : seulement pour l'édition standard. Les éditions
+    // spéciales (Prismatic, Savage, etc.) ont leur propre prix.
     const priceEl = root.querySelector('.card-data-container p') || root.querySelector('.card-data-container');
-    const prixMarket = parsePrice(textOf(priceEl));
+    const prixMarket = state === '' ? parsePrice(textOf(priceEl)) : null;
 
     const puissance = Number.parseInt(textOf(root.querySelector('.card-power')), 10);
     const degats = Number.parseInt(textOf(root.querySelector('.card-damage')), 10);
@@ -200,6 +204,7 @@
       clan,
       nom,
       niveau,
+      state,
       prixMarket,
       quantite,
       puissance: Number.isFinite(puissance) ? puissance : 0,
@@ -328,7 +333,18 @@
     return rows;
   }
 
+  /**
+   * Mode affiché d'après la vue visible : le site garde en mémoire la vue
+   * masquée (d-none) quand on change de mode sans recharger la page.
+   */
   function isProMode() {
+    const proView = document.querySelector('.js-pro-view');
+    const cardsView = document.querySelector('.js-cards-view');
+    if (proView && cardsView) {
+      return !proView.classList.contains('d-none') && cardsView.classList.contains('d-none');
+    }
+    if (proView) return !proView.classList.contains('d-none');
+    if (cardsView) return cardsView.classList.contains('d-none');
     return findProRows(document).length > 0;
   }
 
@@ -355,6 +371,7 @@
    * toutes les lignes de variantes.
    */
   function ensureProRowsExpanded() {
+    if (!isProMode()) return;
     const headers = proHeaders();
     if (!headers.length) return;
 
@@ -390,71 +407,225 @@
     }
   }
 
+  function cardsPagination() {
+    const cardsView = document.querySelector('.js-cards-view');
+    if (cardsView) {
+      const inView = Array.from(cardsView.querySelectorAll('.pagination, .ur-pagination'))
+        .find((el) => el.querySelector('[data-page]'));
+      if (inView) return inView;
+    }
+    return Array.from(document.querySelectorAll('.ur-pagination, .pagination'))
+      .find((el) => !el.closest('.js-pro-view') && el.querySelector('[data-page]')) || null;
+  }
+
   function paginationContainer() {
     const pro = document.querySelector('.js-collectionpro-pagination-container');
-    const cardsView = document.querySelector('.js-cards-view');
-    const cardsPag = cardsView
-      ? Array.from(cardsView.querySelectorAll('.pagination')).find((el) => el.querySelector('[data-page]'))
-      : null;
+    const cardsPag = cardsPagination();
 
     // Choix selon le mode affiché : tableau PRO ou cartes.
-    if (findProRows(document).length > 0) {
+    if (isProMode()) {
       if (pro && pro.querySelector('[data-page]')) return pro;
-      if (cardsPag) return cardsPag;
-    } else {
-      if (cardsPag) return cardsPag;
-      if (pro && pro.querySelector('[data-page]')) return pro;
+      return cardsPag;
     }
+    if (cardsPag) return cardsPag;
+    if (pro && pro.querySelector('[data-page]')) return pro;
     return null;
   }
 
-  function pageNumbers() {
+  function totalPagesCount() {
     const container = paginationContainer();
-    if (!container) return [];
-    const nums = new Set();
+    if (!container) return 0;
+    let max = -1;
     container.querySelectorAll('[data-page]').forEach((el) => {
       const n = Number.parseInt(el.getAttribute('data-page'), 10);
-      if (Number.isFinite(n)) nums.add(n);
+      if (Number.isFinite(n) && n > max) max = n;
     });
-    return Array.from(nums).sort((a, b) => a - b);
+    // Le site affiche « / N » à côté de la liste des pages : source fiable.
+    let fromText = 0;
+    const totalEl = container.querySelector('.ur-pagination-total');
+    if (totalEl) {
+      const match = textOf(totalEl).match(/(\d+)/);
+      if (match) fromText = Number.parseInt(match[1], 10);
+    }
+    return Math.max(fromText, max >= 0 ? max + 1 : 0);
   }
 
   function currentPageNumber() {
     const container = paginationContainer();
     if (!container) return 0;
+    const active = container.querySelector('button.active[data-page], button.is-active[data-page], button.current[data-page], .ur-pagination-page.active[data-page], [aria-current="page"][data-page], li.active [data-page]');
+    if (active) {
+      const n = Number.parseInt(active.getAttribute('data-page'), 10);
+      if (Number.isFinite(n)) return n;
+    }
     const select = container.querySelector('select');
     if (select && select.selectedIndex >= 0) {
       const option = select.options[select.selectedIndex];
       const n = option ? Number.parseInt(option.getAttribute('data-page'), 10) : NaN;
       if (Number.isFinite(n)) return n;
     }
-    const active = container.querySelector('button.active[data-page], button.is-active[data-page], button.current[data-page], [aria-current="page"][data-page], li.active [data-page]');
-    if (active) {
-      const n = Number.parseInt(active.getAttribute('data-page'), 10);
-      if (Number.isFinite(n)) return n;
-    }
     return 0;
   }
 
-  function goToPage(target) {
-    const container = paginationContainer();
-    if (!container) return false;
-    const select = container.querySelector('select');
-    if (select) {
-      const option = Array.from(select.options).find((opt) => Number.parseInt(opt.getAttribute('data-page'), 10) === target);
-      if (option) {
-        select.value = option.value;
-        option.selected = true;
-        select.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
-      }
+  /**
+   * Le composant de pagination du site place la flèche précédente en premier
+   * et la flèche suivante en dernier. Une flèche absente est un span désactivé.
+   */
+  function prevStepControl(container) {
+    const steps = Array.from(container.querySelectorAll('.ur-pagination-step'));
+    if (!steps.length) return null;
+    const first = steps[0];
+    if (first.tagName !== 'BUTTON' || !first.hasAttribute('data-page')) return null;
+    if (steps.length > 1) return first;
+    return Number.parseInt(first.getAttribute('data-page'), 10) < currentPageNumber() ? first : null;
+  }
+
+  function nextStepControl(container) {
+    const steps = Array.from(container.querySelectorAll('.ur-pagination-step'));
+    if (!steps.length) return null;
+    const last = steps[steps.length - 1];
+    if (last.tagName !== 'BUTTON' || !last.hasAttribute('data-page')) return null;
+    if (steps.length > 1) return last;
+    return Number.parseInt(last.getAttribute('data-page'), 10) > currentPageNumber() ? last : null;
+  }
+
+  function pageSignature() {
+    if (isProMode()) {
+      const scope = document.querySelector('.js-pro-view') || document;
+      return findProRows(scope)
+        .map(({ row, cols }) => `${textOf(proCell(row, cols, 'name'))}:${textOf(proCell(row, cols, 'clan_name'))}`)
+        .join('|');
     }
-    const control = container.querySelector(`button[data-page="${target}"]`) || container.querySelector(`[data-page="${target}"]`);
-    if (control) {
-      control.click();
-      return true;
+    const scope = document.querySelector('.js-cards-view') || document;
+    return Array.from(scope.querySelectorAll('li.ur-card-container'))
+      .map((node) => {
+        const root = node.querySelector('.ur-card') || node;
+        const clanImg = root.querySelector('img.card-clan');
+        const clan = clanImg ? String(clanImg.getAttribute('alt') || '') : '';
+        return `${textOf(root.querySelector('.card-name'))}:${clan}`;
+      })
+      .join('|');
+  }
+
+  async function waitForPageChange(expected, previousSignature, timeoutMs = 1200) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (expected !== null && expected !== undefined) {
+        const container = paginationContainer();
+        if (container && currentPageNumber() === expected) return true;
+      }
+      if (previousSignature && pageSignature() !== previousSignature) return true;
+      await sleep(50);
     }
     return false;
+  }
+
+  function selectOptionFor(container, target) {
+    const select = container.querySelector('select');
+    if (!select) return null;
+    const option = Array.from(select.options).find((opt) => Number.parseInt(opt.getAttribute('data-page'), 10) === target);
+    return option ? { select, option } : null;
+  }
+
+  function pageButtonFor(container, target) {
+    return Array.from(container.querySelectorAll('button[data-page], a[data-page]'))
+      .find((el) => Number.parseInt(el.getAttribute('data-page'), 10) === target) || null;
+  }
+
+  async function chooseOption(container, target, previousSignature) {
+    const hit = selectOptionFor(container, target);
+    if (!hit) return false;
+    hit.select.value = hit.option.value;
+    hit.option.selected = true;
+    hit.select.dispatchEvent(new Event('change', { bubbles: true }));
+    return waitForPageChange(target, previousSignature);
+  }
+
+  async function clickButtonFor(container, target, previousSignature) {
+    const button = pageButtonFor(container, target);
+    if (!button) return false;
+    button.click();
+    return waitForPageChange(target, previousSignature);
+  }
+
+  /**
+   * Va à la page cible (index 0-based) par saut direct si la page est dans
+   * la liste ou les boutons, sinon par la flèche précédente ou suivante.
+   */
+  async function navigateToPage(target, previousSignature) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let container = paginationContainer();
+      if (!container) return false;
+      const before = currentPageNumber();
+      if (before === target) return true;
+
+      // Flèche suivante ou précédente : cas normal du scan séquentiel.
+      let step = null;
+      if (target === before + 1) step = nextStepControl(container);
+      else if (target === before - 1) step = prevStepControl(container);
+      if (step) {
+        step.click();
+        if (await waitForPageChange(target, previousSignature, 800)) return true;
+      }
+
+      container = paginationContainer();
+      if (container && await chooseOption(container, target, previousSignature)) return true;
+
+      container = paginationContainer();
+      if (container && await clickButtonFor(container, target, previousSignature)) return true;
+
+      await sleep(150);
+    }
+    return false;
+  }
+
+  /**
+   * Va à la première page : saut direct si la page 0 est accessible,
+   * sinon clics sur la flèche précédente jusqu'à la première page.
+   */
+  async function goToFirstPage() {
+    let container = paginationContainer();
+    if (!container) return;
+    if (currentPageNumber() !== 0 || prevStepControl(container)) {
+      if (await chooseOption(container, 0, null)) {
+        container = paginationContainer();
+        if (container && !prevStepControl(container)) return;
+      }
+      container = paginationContainer();
+      if (container && await clickButtonFor(container, 0, null)) {
+        container = paginationContainer();
+        if (container && !prevStepControl(container)) return;
+      }
+    }
+    for (let i = 0; i < 600; i += 1) {
+      container = paginationContainer();
+      if (!container) return;
+      const prev = prevStepControl(container);
+      if (!prev) return;
+      prev.click();
+      await waitForPageChange(0, null, 800);
+    }
+  }
+
+  /**
+   * Revient à une page déjà lue (index 0-based) : saut direct si possible,
+   * sinon retour à la première page puis avancée.
+   */
+  async function goToPageIndex(target, signatures) {
+    const expected = signatures[target];
+    if (expected !== undefined && pageSignature() === expected) return;
+    const container = paginationContainer();
+    if (container && currentPageNumber() === target) return;
+
+    if (await navigateToPage(target, pageSignature())) {
+      if (expected === undefined || pageSignature() === expected) return;
+    }
+    await goToFirstPage();
+    await sleep(60);
+    for (let i = 0; i < target; i += 1) {
+      const moved = await navigateToPage(i + 1, pageSignature());
+      if (!moved) break;
+    }
   }
 
   /* ---------- Lecture d'une page ---------- */
@@ -463,31 +634,60 @@
     return `${norm(card.clan)}|${norm(card.nom)}|${Number(card.niveau) || 0}`;
   }
 
+  /**
+   * Ajoute une carte à un index Clan + Nom + Niveau.
+   * Le site affiche plusieurs éditions pour la même carte (standard,
+   * Prismatic, Savage...) : on garde les données de l'édition standard et
+   * on additionne les exemplaires possédés.
+   */
+  function putCard(map, card) {
+    const key = cardKey(card);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, card);
+      return;
+    }
+    if ((prev.state || '') === (card.state || '')) {
+      map.set(key, card);
+      return;
+    }
+    const keepStandard = !card.state && prev.state;
+    const keep = keepStandard ? card : prev;
+    const other = keep === card ? prev : card;
+    const quantite = Math.max(0, (Number(keep.quantite) || 0) + (Number(other.quantite) || 0));
+    map.set(key, { ...keep, quantite });
+  }
+
   function readPageCards() {
     const map = new Map();
     let total = 0;
     let ignored = 0;
 
-    // Mode Cartes : li.ur-card-container
-    const nodes = Array.from(document.querySelectorAll('li.ur-card-container'));
-    total += nodes.length;
+    if (isProMode()) {
+      // Mode PRO : tableau de collection (en-têtes et variantes)
+      const scope = document.querySelector('.js-pro-view') || document;
+      const rows = findProRows(scope);
+      total = rows.length;
+      rows.forEach(({ row, cols }) => {
+        try {
+          const card = parseProRow(row, cols);
+          if (card) map.set(cardKey(card), card);
+          else ignored += 1;
+        } catch (_) {
+          ignored += 1;
+        }
+      });
+      return { cards: Array.from(map.values()), total, ignored };
+    }
+
+    // Mode Cartes : li.ur-card-container de la vue Cartes uniquement
+    const scope = document.querySelector('.js-cards-view') || document;
+    const nodes = Array.from(scope.querySelectorAll('li.ur-card-container'));
+    total = nodes.length;
     nodes.forEach((node) => {
       try {
         const card = parseCard(node);
-        if (card) map.set(cardKey(card), card);
-        else ignored += 1;
-      } catch (_) {
-        ignored += 1;
-      }
-    });
-
-    // Mode PRO : tableau de collection (en-têtes et variantes)
-    const rows = findProRows(document);
-    total += rows.length;
-    rows.forEach(({ row, cols }) => {
-      try {
-        const card = parseProRow(row, cols);
-        if (card) map.set(cardKey(card), card);
+        if (card) putCard(map, card);
         else ignored += 1;
       } catch (_) {
         ignored += 1;
@@ -498,35 +698,65 @@
   }
 
   function readCurrentPage() {
-    ensureProRowsExpanded();
+    if (isProMode()) ensureProRowsExpanded();
     return readPageCards();
   }
 
+  /**
+   * Lit toutes les pages l'une après l'autre en partant de la première.
+   * La navigation passe par les flèches quand la page cible n'est pas
+   * directement accessible (liste de pages limitée aux sauts).
+   */
   async function scanAllPages(onProgress) {
-    const targets = pageNumbers();
+    const total = totalPagesCount();
     const startPage = currentPageNumber();
-    const list = targets.length ? targets : [null];
+    const startSignature = pageSignature();
+    const signatures = {};
     const map = new Map();
     let ignored = 0;
     let pages = 0;
+    let startIndex = -1;
 
-    for (let i = 0; i < list.length; i += 1) {
-      const target = list[i];
-      if (target !== null) {
-        goToPage(target);
-        await sleep(80);
-      }
-      if (onProgress) onProgress(i + 1, list.length);
+    await goToFirstPage();
+    await sleep(60);
+
+    for (let index = 0; index < 1000; index += 1) {
+      if (total > 0 && index >= total) break;
+      const signature = pageSignature();
+      signatures[index] = signature;
+      if (startIndex < 0 && (index === startPage || signature === startSignature)) startIndex = index;
+      if (onProgress) onProgress(index + 1, total || index + 1);
+
       const parsed = readCurrentPage();
-      parsed.cards.forEach((card) => map.set(cardKey(card), card));
+      parsed.cards.forEach((card) => putCard(map, card));
       ignored += parsed.ignored;
       pages += 1;
       await sleep(10);
+
+      if (total > 0 && index + 1 >= total) break;
+      let moved = await navigateToPage(index + 1, signature);
+      if (!moved) {
+        const container = paginationContainer();
+        const next = container ? nextStepControl(container) : null;
+        if (next) {
+          next.click();
+          moved = await waitForPageChange(index + 1, signature, 2500);
+        }
+      }
+      if (!moved) break;
     }
 
-    if (targets.length) {
-      goToPage(startPage);
-      await sleep(80);
+    if (startIndex < 0) startIndex = Math.min(Math.max(startPage, 0), Math.max(pages - 1, 0));
+    if (Object.keys(signatures).length) {
+      const expected = signatures[startIndex];
+      if (expected === undefined || pageSignature() !== expected) {
+        await goToPageIndex(startIndex, signatures);
+        await sleep(80);
+      }
+    }
+
+    if (total > 0 && pages < total) {
+      throw new Error(`Scan incomplet : ${pages} page${pages > 1 ? 's' : ''} lue${pages > 1 ? 's' : ''} sur ${total}.`);
     }
 
     return { cards: Array.from(map.values()), pages, ignored };
@@ -755,6 +985,7 @@
 
   async function scanAndReplace() {
     if (busy) return;
+    const proMode = isProMode();
     busy = true;
     updatePanel();
 
@@ -783,7 +1014,7 @@
         return;
       }
 
-      await sendPayload('remplacer', cards);
+      await sendPayload('remplacer', cards, proMode ? PRO_PRICE_NOTE : '');
     } catch (error) {
       setStatus(`Scan impossible : ${error.message}`, 'error');
     } finally {

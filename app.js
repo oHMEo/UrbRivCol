@@ -286,6 +286,8 @@
     const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
     if (!root) return null;
 
+    const state = String(root.getAttribute('data-state') || '').trim().toLowerCase();
+
     const clanImg = root.querySelector('img.card-clan');
     const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
     const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
@@ -306,9 +308,10 @@
     if (!niveau && starsBox) niveau = starsBox.querySelectorAll('i.fa-star').length;
     niveau = Math.min(5, Math.max(1, niveau || 1));
 
-    // Prix du marché
+    // Prix du marché : seulement pour l'édition standard. Les éditions
+    // spéciales (Prismatic, Savage, etc.) ont leur propre prix.
     const priceEl = root.querySelector('.card-data-container p') || root.querySelector('.card-data-container');
-    const prixMarket = parsePrice(textOf(priceEl));
+    const prixMarket = state === '' ? parsePrice(textOf(priceEl)) : null;
 
     const puissance = Number.parseInt(textOf(root.querySelector('.card-power')), 10);
     const degats = Number.parseInt(textOf(root.querySelector('.card-damage')), 10);
@@ -347,6 +350,7 @@
       clan,
       nom,
       niveau,
+      state,
       prixMarket,
       quantite,
       puissance: Number.isFinite(puissance) ? puissance : 0,
@@ -486,6 +490,29 @@
   }
 
   /**
+   * Ajoute une carte lue à un index Clan + Nom + Niveau.
+   * Plusieurs éditions (standard, Prismatic, Savage...) partagent la même clé :
+   * on garde les données de l'édition standard et on additionne les quantités.
+   */
+  function putParsedCard(map, card) {
+    const key = cardKey(card.clan, card.nom, card.niveau);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, card);
+      return;
+    }
+    if ((prev.state || '') === (card.state || '')) {
+      map.set(key, card);
+      return;
+    }
+    const keepStandard = !card.state && prev.state;
+    const keep = keepStandard ? card : prev;
+    const other = keep === card ? prev : card;
+    const quantite = Math.max(0, (Number(keep.quantite) || 0) + (Number(other.quantite) || 0));
+    map.set(key, { ...keep, quantite });
+  }
+
+  /**
    * Lit un document HTML et retourne les cartes détectées.
    * Deux modes sont acceptés : li.ur-card-container (Cartes) et tableau PRO.
    */
@@ -498,16 +525,17 @@
     if (!nodes.length) nodes = Array.from(doc.querySelectorAll('.ur-card-container'));
 
     if (nodes.length) {
+      const map = new Map();
       nodes.forEach((node) => {
         try {
           const card = parseCard(node);
-          if (card) cards.push(card);
+          if (card) putParsedCard(map, card);
           else ignored += 1;
         } catch (_) {
           ignored += 1;
         }
       });
-      return { cards, total: nodes.length, ignored };
+      return { cards: Array.from(map.values()), total: nodes.length, ignored };
     }
 
     const rows = findProRows(doc);
@@ -692,6 +720,8 @@
 
       // Mode inventaire
       if (existing) {
+        // Le prix du marché lu en mode Cartes remplace l'ancien prix.
+        if (card.prixMarket !== null && card.prixMarket !== undefined) existing.prixMarket = card.prixMarket;
         const before = existing.quantite;
         const after = strategy === 'set' ? Math.max(0, card.quantite) : before + Math.max(0, card.quantite);
         if (after !== before) result.quantitesModifiees += 1;
@@ -903,8 +933,8 @@
   /**
    * Applique les cartes envoyées par l'extension.
    * - catalogue : upsert des caractéristiques, quantités inchangées, prix du marché gardé si non lu.
-   * - ajouter   : ajoute les quantités lues aux quantités possédées.
-   * - remplacer : remet toutes les quantités à zéro, puis applique les quantités lues.
+   * - ajouter   : ajoute les quantités lues aux quantités possédées, met à jour le prix si lu.
+   * - remplacer : remet toutes les quantités à zéro, puis applique les quantités lues et le prix si lu.
    */
   function applyExtensionPayload(payload) {
     const mode = payload.mode;
@@ -919,9 +949,7 @@
     });
     const cards = Array.from(unique.values());
     if (!cards.length) throw new Error('aucune carte lisible');
-    const prixLus = mode === 'catalogue'
-      ? cards.filter((card) => card.prixMarket !== null && card.prixMarket !== undefined).length
-      : 0;
+    const prixLus = cards.filter((card) => card.prixMarket !== null && card.prixMarket !== undefined).length;
 
     const before = extensionQuantityMap();
     const beforeKeys = new Set(before.keys());
@@ -972,7 +1000,6 @@
     let message;
     if (mode === 'catalogue') {
       message = `Extension : ${lues}. Catalogue : ${plural(creees, 'carte créée', 'cartes créées')}, ${plural(misesAJour, 'carte mise à jour', 'cartes mises à jour')}.`;
-      if (!prixLus) message += ' Prix du marché non mis à jour (aucun prix lu).';
     } else if (mode === 'ajouter') {
       message = quantitesModifiees
         ? `Extension : ${lues}. Collection possédée : ${plural(cartesAjoutees, 'carte ajoutée', 'cartes ajoutées')} (+${formatInt(exemplairesAjoutes)} ${exemplairesAjoutes > 1 ? 'exemplaires' : 'exemplaire'}), ${plural(quantitesModifiees, 'quantité modifiée', 'quantités modifiées')}.`
@@ -980,6 +1007,9 @@
     } else {
       const ownedAfter = state.cards.filter((card) => card.quantite > 0).length;
       message = `Extension : ${lues}. Collection possédée remplacée : ${plural(ownedAfter, 'carte possédée', 'cartes possédées')}, ${plural(cartesAjoutees, 'carte ajoutée', 'cartes ajoutées')}, ${plural(cartesRetirees, 'carte retirée', 'cartes retirées')}.`;
+    }
+    if (!prixLus && (mode === 'catalogue' || mode === 'remplacer')) {
+      message += ' Prix du marché non mis à jour (aucun prix lu).';
     }
     toast(message, changed ? 'success' : 'info', 9000);
 
