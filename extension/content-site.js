@@ -4,7 +4,7 @@
    - En mode PRO, ouvre automatiquement toutes les lignes (autres variantes)
    - Panneau avec quatre actions : ajout de la page au catalogue, scan de toutes
      les pages vers le catalogue, mise à jour des prix du catalogue, scan de
-     toutes les pages avec remplacement de la collection possédée
+     toutes les pages avec remplacement de la collection de cartes possédées
    - Envoie les cartes à l'application par le script de fond
    ========================================================================== */
 
