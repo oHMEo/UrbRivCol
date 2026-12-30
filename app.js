@@ -17,6 +17,12 @@
   const EXTENSION_RESULT_KEY = 'ur-extension-import-result';
   const EXTENSION_LAST_KEY = 'ur-extension-last-import';
 
+  // Supabase : l'URL et la clé publique sont visibles dans le code client.
+  // La sécurité des données vient des règles RLS de la table.
+  const SUPABASE_URL = 'https://akcrohjjdejyfcaccuaa.supabase.co';
+  const SUPABASE_PUBLIC_KEY = 'sb_publishable_3NTZjnj4gx-mniUdFvu5EQ_4TkFMqb1';
+  const SUPABASE_TABLE = 'collections';
+
   const VALID_TOURNEY = ['autorisee', 'bannie', 'interdite_max'];
   const VALID_EFC = ['autorisee', 'bannie_staff', 'bannie_vote', 'interdite_max', 'bonus_reduit'];
 
@@ -64,6 +70,9 @@
     mode: 'master',
     inventoryStrategy: 'set',
     dirty: false,
+    user: null,
+    authReady: false,
+    supabaseLoadedFor: null,
     fileHandle: null,
     pendingFiles: [],
     filters: {
@@ -89,6 +98,10 @@
 
   let els = null;
   let toastTimer = null;
+  let supabaseClient = null;
+  let supabaseSaveTimer = null;
+  let supabaseSaving = false;
+  let supabasePendingSave = false;
 
   /* ---------- Utilitaires génériques ---------- */
 
@@ -807,6 +820,7 @@
     state.dirty = !!value;
     persistLocal();
     updateStatus();
+    if (state.dirty) scheduleSupabaseSave();
   }
 
   function downloadTextFile(filename, text, type = 'application/json') {
@@ -846,6 +860,236 @@
 
     downloadTextFile('collection.json', text);
     toast('collection.json téléchargé. Remplacez le collection.json du projet par ce fichier.', 'success', 5500);
+  }
+
+  /* ---------- Compte Supabase ---------- */
+
+  function getSupabase() {
+    if (supabaseClient) return supabaseClient;
+    const lib = window.supabase;
+    if (!lib || typeof lib.createClient !== 'function') return null;
+    try {
+      supabaseClient = lib.createClient(SUPABASE_URL, SUPABASE_PUBLIC_KEY);
+    } catch (_) {
+      return null;
+    }
+    return supabaseClient;
+  }
+
+  function appRedirectUrl() {
+    if (!/^https?:$/.test(window.location.protocol)) return undefined;
+    return `${window.location.origin}${window.location.pathname}`;
+  }
+
+  function setAccountStatus(message, type = '') {
+    if (!els || !els.accountStatus) return;
+    els.accountStatus.textContent = message;
+    els.accountStatus.className = `account-status${type ? ` ${type}` : ''}`;
+  }
+
+  function showAccountView() {
+    if (!els || !els.accountForm) return;
+    const signedIn = !!state.user;
+    els.accountForm.hidden = signedIn || !state.authReady;
+    els.accountUser.hidden = !signedIn;
+    if (signedIn) els.accountEmailLabel.textContent = state.user.email || 'Compte connecté';
+  }
+
+  function authErrorMessage(error) {
+    const raw = error && error.message ? error.message : 'Erreur inconnue';
+    if (/Invalid login credentials/i.test(raw)) return 'Email ou mot de passe incorrect.';
+    if (/Email not confirmed/i.test(raw)) return "Confirme d'abord ton email avec le lien reçu.";
+    if (/User already registered/i.test(raw)) return 'Un compte existe déjà avec cet email.';
+    if (/Password should be at least/i.test(raw)) return 'Le mot de passe doit contenir au moins 6 caractères.';
+    if (/For security purposes/i.test(raw)) return 'Trop de tentatives. Attends un peu avant de réessayer.';
+    return raw;
+  }
+
+  async function saveToSupabaseNow() {
+    const client = getSupabase();
+    if (!client || !state.user) return false;
+    if (supabaseSaving) {
+      supabasePendingSave = true;
+      return false;
+    }
+    supabaseSaving = true;
+    window.clearTimeout(supabaseSaveTimer);
+    setAccountStatus('Enregistrement dans Supabase…');
+    const data = serialize();
+    const { error } = await client
+      .from(SUPABASE_TABLE)
+      .upsert({ user_id: state.user.id, data, updated_at: new Date().toISOString() }, { onConflict: 'user_id' });
+    supabaseSaving = false;
+    if (error) {
+      setAccountStatus(`Enregistrement Supabase impossible : ${error.message}`, 'error');
+      return false;
+    }
+    const time = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    setAccountStatus(`Base enregistrée dans Supabase à ${time}.`, 'ok');
+    if (supabasePendingSave) {
+      supabasePendingSave = false;
+      supabaseSaveTimer = window.setTimeout(() => { saveToSupabaseNow(); }, 600);
+    }
+    return true;
+  }
+
+  function scheduleSupabaseSave() {
+    if (!state.user || !getSupabase()) return;
+    window.clearTimeout(supabaseSaveTimer);
+    setAccountStatus('Modifications à enregistrer dans Supabase…');
+    supabaseSaveTimer = window.setTimeout(() => { saveToSupabaseNow(); }, 1200);
+  }
+
+  async function loadSupabaseCollection(user) {
+    const client = getSupabase();
+    if (!client || !user) return false;
+    setAccountStatus('Lecture de la collection dans Supabase…');
+    const { data, error } = await client
+      .from(SUPABASE_TABLE)
+      .select('data, updated_at')
+      .eq('user_id', user.id)
+      .maybeSingle();
+    if (error) {
+      setAccountStatus(`Lecture Supabase impossible : ${error.message}`, 'error');
+      return false;
+    }
+    if (!data || !data.data || !Array.isArray(data.data.cards)) {
+      setAccountStatus('Aucune collection dans Supabase. Envoi de la collection actuelle…');
+      await saveToSupabaseNow();
+      return true;
+    }
+    setCards(data.data.cards);
+    persistLocal();
+    state.dirty = false;
+    updateStatus();
+    refreshClanOptions();
+    render();
+    const when = data.updated_at ? new Date(data.updated_at).toLocaleString('fr-FR') : '';
+    setAccountStatus(when ? `Collection chargée depuis Supabase (${when}).` : 'Collection chargée depuis Supabase.', 'ok');
+    toast(`Collection Supabase chargée : ${plural(state.cards.length, 'carte')}.`, 'success');
+    return true;
+  }
+
+  async function handleAuthSession(session) {
+    const user = session && session.user ? session.user : null;
+    const previousId = state.user ? state.user.id : null;
+    state.user = user;
+    state.authReady = true;
+    showAccountView();
+    if (user && state.supabaseLoadedFor === user.id) return;
+    if (!user) {
+      state.supabaseLoadedFor = null;
+      setAccountStatus(previousId
+        ? 'Déconnecté. Les données restent dans ce navigateur et collection.json.'
+        : 'Non connecté : les données restent dans ce navigateur et collection.json.');
+      return;
+    }
+    state.supabaseLoadedFor = user.id;
+    await loadSupabaseCollection(user);
+  }
+
+  function initSupabase() {
+    const client = getSupabase();
+    if (!client) {
+      state.authReady = false;
+      showAccountView();
+      setAccountStatus("Supabase indisponible : le script n'a pas pu être chargé.", 'error');
+      return;
+    }
+    client.auth.onAuthStateChange((event, session) => {
+      if (event === 'INITIAL_SESSION') return;
+      window.setTimeout(() => { handleAuthSession(session); }, 0);
+    });
+    client.auth.getSession().then(({ data, error }) => {
+      if (error) {
+        state.authReady = true;
+        showAccountView();
+        setAccountStatus(`Session Supabase illisible : ${error.message}`, 'error');
+        return;
+      }
+      handleAuthSession(data && data.session ? data.session : null);
+    }, (error) => {
+      state.authReady = true;
+      showAccountView();
+      setAccountStatus(`Session Supabase illisible : ${error.message}`, 'error');
+    });
+  }
+
+  async function signInWithEmail() {
+    const client = getSupabase();
+    if (!client) {
+      setAccountStatus('Supabase indisponible.', 'error');
+      return;
+    }
+    const email = els.accountEmail.value.trim();
+    const password = els.accountPassword.value;
+    if (!email || !password) {
+      setAccountStatus('Entre ton email et ton mot de passe.', 'error');
+      return;
+    }
+    setAccountStatus('Connexion…');
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
+    if (error) {
+      setAccountStatus(authErrorMessage(error), 'error');
+      return;
+    }
+    els.accountPassword.value = '';
+    await handleAuthSession(data && data.session ? data.session : null);
+  }
+
+  async function signUpWithEmail() {
+    const client = getSupabase();
+    if (!client) {
+      setAccountStatus('Supabase indisponible.', 'error');
+      return;
+    }
+    const email = els.accountEmail.value.trim();
+    const password = els.accountPassword.value;
+    if (!email || !password) {
+      setAccountStatus('Entre un email et un mot de passe.', 'error');
+      return;
+    }
+    if (password.length < 6) {
+      setAccountStatus('Le mot de passe doit contenir au moins 6 caractères.', 'error');
+      return;
+    }
+    setAccountStatus('Création du compte…');
+    const { data, error } = await client.auth.signUp({
+      email,
+      password,
+      options: { emailRedirectTo: appRedirectUrl() },
+    });
+    if (error) {
+      setAccountStatus(authErrorMessage(error), 'error');
+      return;
+    }
+    els.accountPassword.value = '';
+    if (data && data.session) {
+      await handleAuthSession(data.session);
+    } else {
+      setAccountStatus('Compte créé. Vérifie ton email, puis connecte-toi.', 'ok');
+    }
+  }
+
+  async function signInWithGoogle() {
+    const client = getSupabase();
+    if (!client) {
+      setAccountStatus('Supabase indisponible.', 'error');
+      return;
+    }
+    setAccountStatus('Redirection vers Google…');
+    const { error } = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: { redirectTo: appRedirectUrl() },
+    });
+    if (error) setAccountStatus(authErrorMessage(error), 'error');
+  }
+
+  async function signOutSupabase() {
+    const client = getSupabase();
+    if (!client) return;
+    await client.auth.signOut();
+    await handleAuthSession(null);
   }
 
   function csvCell(value) {
@@ -1844,6 +2088,18 @@
     });
     els.importBtn.addEventListener('click', runImport);
 
+    // Compte Supabase
+    if (els.accountForm) {
+      els.accountForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        signInWithEmail();
+      });
+      els.accountSignupBtn.addEventListener('click', signUpWithEmail);
+      els.accountGoogleBtn.addEventListener('click', signInWithGoogle);
+      els.accountSaveBtn.addEventListener('click', () => { saveToSupabaseNow(); });
+      els.accountLogoutBtn.addEventListener('click', signOutSupabase);
+    }
+
     // Sauvegarde
     els.saveBtn.addEventListener('click', saveCollection);
     // Le clic sur le <label for="backup-input"> est géré nativement par le navigateur.
@@ -1981,6 +2237,17 @@
     els = {
       status: $('save-status'),
       statusText: $('save-status-text'),
+      accountStatus: $('account-status'),
+      accountForm: $('account-form'),
+      accountEmail: $('account-email'),
+      accountPassword: $('account-password'),
+      accountLoginBtn: $('account-login-btn'),
+      accountSignupBtn: $('account-signup-btn'),
+      accountGoogleBtn: $('account-google-btn'),
+      accountUser: $('account-user'),
+      accountEmailLabel: $('account-email-label'),
+      accountSaveBtn: $('account-save-btn'),
+      accountLogoutBtn: $('account-logout-btn'),
       kpiTotal: $('kpi-total'),
       kpiCompletion: $('kpi-completion'),
       kpiCompletionSub: $('kpi-completion-sub'),
@@ -2041,7 +2308,8 @@
       document.documentElement.dataset.urbExtensionReady = '1';
       window.dispatchEvent(new Event('ur-extension-ready'));
     };
-    initData().then(markExtensionReady, markExtensionReady);
+    const startSupabase = () => { markExtensionReady(); initSupabase(); };
+    initData().then(startSupabase, startSupabase);
   }
 
   init();
