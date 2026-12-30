@@ -933,12 +933,13 @@
   /**
    * Applique les cartes envoyées par l'extension.
    * - catalogue : upsert des caractéristiques, quantités inchangées, prix du marché gardé si non lu.
+   * - prix      : met à jour seulement le prix du marché des cartes déjà au catalogue.
    * - ajouter   : ajoute les quantités lues aux quantités possédées, met à jour le prix si lu.
    * - remplacer : remet toutes les quantités à zéro, puis applique les quantités lues et le prix si lu.
    */
   function applyExtensionPayload(payload) {
     const mode = payload.mode;
-    if (!['catalogue', 'ajouter', 'remplacer'].includes(mode)) {
+    if (!['catalogue', 'prix', 'ajouter', 'remplacer'].includes(mode)) {
       throw new Error('mode d\'import inconnu');
     }
 
@@ -950,6 +951,38 @@
     const cards = Array.from(unique.values());
     if (!cards.length) throw new Error('aucune carte lisible');
     const prixLus = cards.filter((card) => card.prixMarket !== null && card.prixMarket !== undefined).length;
+
+    if (mode === 'prix') {
+      const index = buildIndex();
+      let prixMisAJour = 0;
+      cards.forEach((card) => {
+        if (card.prixMarket === null || card.prixMarket === undefined) return;
+        const existing = index.get(cardKey(card.clan, card.nom, card.niveau));
+        if (!existing) return;
+        if (existing.prixMarket !== card.prixMarket) {
+          existing.prixMarket = card.prixMarket;
+          prixMisAJour += 1;
+        }
+      });
+      sortCards();
+      const changed = prixMisAJour > 0;
+      if (changed) setDirty(true);
+      render();
+      let message = `Extension : ${plural(prixLus, 'prix lu', 'prix lus')}. Catalogue : ${plural(prixMisAJour, 'prix mis à jour', 'prix mis à jour')}.`;
+      if (!prixLus) message += ' Prix du marché non mis à jour (aucun prix lu).';
+      toast(message, changed ? 'success' : 'info', 9000);
+      return {
+        id: payload.id,
+        ok: true,
+        mode,
+        message,
+        stats: {
+          lues: cards.length,
+          prixLus,
+          prixMisAJour,
+        },
+      };
+    }
 
     const before = extensionQuantityMap();
     const beforeKeys = new Set(before.keys());

@@ -2,9 +2,9 @@
    UrbRivCol Collector — page collection Urban Rivals
    - Lit les cartes de la page (li.ur-card-container ou tableau PRO)
    - En mode PRO, ouvre automatiquement toutes les lignes (autres variantes)
-   - Panneau avec trois actions : ajout de la page au catalogue, scan de toutes
-     les pages vers le catalogue, scan de toutes les pages avec remplacement
-     de la collection possédée
+   - Panneau avec quatre actions : ajout de la page au catalogue, scan de toutes
+     les pages vers le catalogue, mise à jour des prix du catalogue, scan de
+     toutes les pages avec remplacement de la collection possédée
    - Envoie les cartes à l'application par le script de fond
    ========================================================================== */
 
@@ -658,6 +658,73 @@
     map.set(key, { ...keep, quantite });
   }
 
+  /**
+   * Lit seulement l'identité et le prix d'une carte (édition standard).
+   * La mise à jour des prix n'a pas besoin des autres champs.
+   */
+  function parseCardPrice(node) {
+    const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
+    if (!root) return null;
+
+    const state = String(root.getAttribute('data-state') || '').trim().toLowerCase();
+    if (state !== '') return null;
+
+    const clanImg = root.querySelector('img.card-clan');
+    const clanAlt = clanImg ? String(clanImg.getAttribute('alt') || '').replace(/\s+/g, ' ').trim() : '';
+    const imageClan = clanImg ? safeUrl(clanImg.getAttribute('src')) || null : null;
+    const clan = clanAlt || clanFromUrl(imageClan);
+    if (!clan) return null;
+
+    const nom = textOf(root.querySelector('.card-name'));
+    if (!nom) return null;
+
+    let niveau = 0;
+    const starsBox = root.querySelector('.card-stars') || root.querySelector('.card-progress');
+    if (starsBox) niveau = starsBox.querySelectorAll('i.fa-star.text-yellow').length;
+    if (!niveau) {
+      const dataLevel = Number.parseInt(root.getAttribute('data-level'), 10);
+      if (Number.isFinite(dataLevel)) niveau = dataLevel;
+    }
+    if (!niveau && starsBox) niveau = starsBox.querySelectorAll('i.fa-star').length;
+    niveau = Math.min(5, Math.max(1, niveau || 1));
+
+    const priceEl = root.querySelector('.card-data-container p') || root.querySelector('.card-data-container');
+    const prixMarket = parsePrice(textOf(priceEl));
+    return { clan, nom, niveau, state: '', prixMarket };
+  }
+
+  function putPrice(map, card) {
+    const key = cardKey(card);
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, card);
+      return;
+    }
+    if (prev.prixMarket == null && card.prixMarket != null) map.set(key, card);
+  }
+
+  function readCurrentPagePrices() {
+    const scope = document.querySelector('.js-cards-view') || document;
+    const nodes = Array.from(scope.querySelectorAll('li.ur-card-container'));
+    const map = new Map();
+    let ignored = 0;
+    nodes.forEach((node) => {
+      try {
+        const root = node.querySelector('.ur-card') || (node.classList && node.classList.contains('ur-card') ? node : null);
+        if (root) {
+          const state = String(root.getAttribute('data-state') || '').trim().toLowerCase();
+          if (state !== '') return;
+        }
+        const card = parseCardPrice(node);
+        if (card) putPrice(map, card);
+        else ignored += 1;
+      } catch (_) {
+        ignored += 1;
+      }
+    });
+    return { cards: Array.from(map.values()), total: nodes.length, ignored };
+  }
+
   function readPageCards() {
     const map = new Map();
     let total = 0;
@@ -707,7 +774,7 @@
    * La navigation passe par les flèches quand la page cible n'est pas
    * directement accessible (liste de pages limitée aux sauts).
    */
-  async function scanAllPages(onProgress) {
+  async function scanAllPages(onProgress, readPage = readCurrentPage, put = putCard) {
     const total = totalPagesCount();
     const startPage = currentPageNumber();
     const startSignature = pageSignature();
@@ -727,8 +794,8 @@
       if (startIndex < 0 && (index === startPage || signature === startSignature)) startIndex = index;
       if (onProgress) onProgress(index + 1, total || index + 1);
 
-      const parsed = readCurrentPage();
-      parsed.cards.forEach((card) => putCard(map, card));
+      const parsed = readPage();
+      parsed.cards.forEach((card) => put(map, card));
       ignored += parsed.ignored;
       pages += 1;
       await sleep(10);
@@ -820,9 +887,10 @@
           <div class="actions">
             <button type="button" class="action" data-action="catalogue">Ajouter la page affichée au catalogue</button>
             <button type="button" class="action" data-action="scan-catalogue">Scanner toutes les pages et mettre à jour le catalogue</button>
+            <button type="button" class="action" data-action="prix">Mettre à jour les prix du catalogue</button>
             <button type="button" class="action danger" data-action="scan">Scanner toutes les pages et remplacer la collection possédée</button>
           </div>
-          <p class="hint">Le catalogue ne change pas les quantités possédées. Le scan du catalogue ajoute les cartes lues et met à jour leurs informations. Le scan de la collection remplace toutes les quantités possédées. Ensuite, enregistrez collection.json dans l'application.</p>
+          <p class="hint">Le catalogue ne change pas les quantités possédées. Le scan du catalogue ajoute les cartes lues et met à jour leurs informations. La mise à jour des prix lit seulement le prix du marché et ne change rien d'autre. Le scan de la collection remplace toutes les quantités possédées. Ensuite, enregistrez collection.json dans l'application.</p>
           <p class="status" role="status" aria-live="polite"></p>
         </div>
       </div>`;
@@ -844,6 +912,7 @@
         const action = btn.getAttribute('data-action');
         if (action === 'scan') scanAndReplace();
         else if (action === 'scan-catalogue') scanAndUpdateCatalogue();
+        else if (action === 'prix') scanAndUpdatePrices();
         else addPageToCatalogue();
       });
     });
@@ -877,7 +946,10 @@
     if (isProMode()) parts.push('mode PRO : les prix du marché ne sont pas mis à jour');
     if (isFilteredPage()) parts.push('page filtrée : le scan ne lit que les cartes affichées');
     ui.detail.textContent = parts.join(' · ');
-    ui.buttons.forEach((btn) => { btn.disabled = busy || !pageCards.length; });
+    ui.buttons.forEach((btn) => {
+      const isPrice = btn.getAttribute('data-action') === 'prix';
+      btn.disabled = busy || !pageCards.length || (isPrice && isProMode());
+    });
   }
 
   function refreshRead() {
@@ -975,6 +1047,38 @@
       }
 
       await sendPayload('catalogue', cards, proMode ? PRO_PRICE_NOTE : '');
+    } catch (error) {
+      setStatus(`Scan impossible : ${error.message}`, 'error');
+    } finally {
+      busy = false;
+      refreshRead();
+    }
+  }
+
+  async function scanAndUpdatePrices() {
+    if (busy) return;
+    if (isProMode()) {
+      setStatus('Mise à jour des prix impossible : le mode PRO n\'affiche pas les prix.', 'error');
+      return;
+    }
+    busy = true;
+    updatePanel();
+
+    try {
+      const scan = await scanAllPages(
+        (current, total) => {
+          setStatus(`Lecture des prix page ${current}/${total}…`, '');
+        },
+        readCurrentPagePrices,
+        putPrice
+      );
+      const cards = scan.cards.filter((card) => card.prixMarket !== null && card.prixMarket !== undefined);
+      if (!cards.length) {
+        setStatus('Aucun prix lu pendant le scan.', 'error');
+        return;
+      }
+
+      await sendPayload('prix', cards, '');
     } catch (error) {
       setStatus(`Scan impossible : ${error.message}`, 'error');
     } finally {
